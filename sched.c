@@ -18,7 +18,7 @@ extern struct list_head blocked;
 
 struct list_head freequeue;
 struct list_head readyqueue;
-struct task_struct* idle_process;	// task 0
+struct task_struct* idle_task;	// task 0
 
 DWord* getEbp();
 void setEsp(DWord* k_esp);
@@ -85,7 +85,7 @@ void init_idle (void)
 	aux->stack[KERNEL_STACK_SIZE - 1] = (unsigned long int)cpu_idle;
 	aux->stack[KERNEL_STACK_SIZE - 2] = 0;
 	re->k_esp = &aux->stack[KERNEL_STACK_SIZE - 2];
-	idle_process = re;
+	idle_task = re;
 }
 
 void init_task1(void)

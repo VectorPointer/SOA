@@ -17,6 +17,9 @@ int __attribute__ ((__section__(".text.main")))
 	char* p = 0;
 	*p = 'x';
   */  
+	char a[64];
+	itoa(getpid(), a);
+	write(1, a, strlen(a));
   while(1) { 
 		  /*
 	int time = gettime();

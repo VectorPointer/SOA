@@ -42,7 +42,7 @@ ENTRY(gettime)
 
         movl  $10, %eax          # syscall number = 10 (gettimeofday)
 
-		pushl %ebx
+	pushl %ebx
         pushl %ecx
         pushl %edx
         pushl $sysenter_return   # mismo return que write
@@ -51,5 +51,17 @@ ENTRY(gettime)
         sysenter
 
 
+ENTRY(getpid)
+        pushl %ebp
+        movl  %esp, %ebp
 
+        movl  $20, %eax          # syscall number = 20 (getpid)
+
+	pushl %ebx
+        pushl %ecx
+        pushl %edx
+        pushl $sysenter_return   # mismo return que write
+        pushl %ebp
+        movl  %esp, %ebp
+        sysenter
 
