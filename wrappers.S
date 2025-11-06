@@ -1,0 +1,55 @@
+#include <asm.h>
+
+ENTRY(write)
+        pushl %ebp
+        movl  %esp, %ebp
+
+        pushl %ebx              
+        movl  $4, %eax           # syscall number = 4 (write)
+
+        movl  8(%ebp), %edx      # fd
+        movl 12(%ebp), %ecx      # buf
+        movl 16(%ebp), %ebx      # count
+
+        # preparar falso frame para sysenter
+        pushl %ecx
+        pushl %edx
+        pushl $sysenter_return   # return address para sysexit
+        pushl %ebp
+        movl  %esp, %ebp
+        sysenter
+
+    # Rutina de retorno compartida
+sysenter_return:
+        popl  %ebp               
+        popl  %edx 		# eliminar direccion de return (sysenter_return)               
+        popl  %edx               
+        popl  %ecx               
+        popl  %ebx               
+
+        cmpl $0, %eax
+        jns   .ok
+        negl  %eax
+        movl  %eax, errno 
+        movl  $-1, %eax
+.ok:
+        popl %ebp
+        ret
+
+ENTRY(gettime)
+        pushl %ebp
+        movl  %esp, %ebp
+
+        movl  $10, %eax          # syscall number = 10 (gettimeofday)
+
+		pushl %ebx
+        pushl %ecx
+        pushl %edx
+        pushl $sysenter_return   # mismo return que write
+        pushl %ebp
+        movl  %esp, %ebp
+        sysenter
+
+
+
+
