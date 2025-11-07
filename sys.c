@@ -21,6 +21,8 @@
 extern int zeos_ticks;
 extern struct list_head freequeue;
 extern struct list_head readyqueue;
+extern struct list_head blocked;
+
 extern int next_pid;
 
 int check_fd(int fd, int permissions)
@@ -157,11 +159,42 @@ int sys_write(int fd, char* buffer, int size) {
 
 int sys_gettime() { return zeos_ticks; }
 
-// No ha dado tiempo
-int sys_block() {
+void sys_block(void)
+{
+	struct task_struct *current_pcb = current();
+	int pending_unblocks;
 
+	pending_unblocks = current_pcb->pending_unblocks;
+
+	if (pending_unblocks == 0) {
+		current_pcb->state = ST_BLOCKED;
+		list_add_tail(&current_pcb->list, &blocked);
+		schedule();
+	}
+	else current_pcb->pending_unblocks -= 1;
 }
 
-int sys_unblock() {
+int sys_unblock(int PID) {
+	struct task_struct *unblocked_pcb;
+	struct list_head *unblocked_list;
 
+	list_for_each(unblocked_list, &current()->childs)
+	{
+		unblocked_pcb = list_head_to_task_struct(unblocked_list);
+		if (unblocked_pcb->PID == PID) {
+			if (unblocked_pcb->state == ST_BLOCKED) {
+				unblocked_pcb->state = ST_READY;  // Change the state to ready
+				// unblocked_pcb->pending_unblocks = 0; // Reset pending unblocks
+				list_del(unblocked_list); // Remove from the blocked queue
+				list_add_tail(unblocked_list, &readyqueue); // Add to the ready queue
+				return 0;
+			}
+			// If the process is not blocked, return an error
+			else {
+				current()->pending_unblocks += 1; 
+				return 0; // Process not found
+			}
+		}
+	}
+	return -ECHILD; // Child not found
 }

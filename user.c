@@ -47,6 +47,11 @@ int __attribute__ ((__section__(".text.main")))
 	write(1, "\nFork pid:", 10);
 	itoa(pid, a);
 	write(1, a, strlen(a));
+	if (pid != 0) {
+		write(1, "HOLA", 4);
+		//block();
+	}
+	else write(1, "ALGO", 4);
 	//exit();
 	
   while(1) { 

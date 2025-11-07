@@ -19,7 +19,10 @@ struct task_struct {
   page_table_entry * dir_pages_baseAddr;
   DWord* k_esp;
   struct list_head list;
+  struct list_head childs;
+  struct task_struct* parent;
   unsigned long quantum;
+  int pending_unblocks;
   enum state_t state;
 };
 
@@ -64,6 +67,7 @@ void update_process_state_rr(struct task_struct *t, struct list_head *dest);
 int needs_sched_rr();
 void update_sched_data_rr();
 
+void schedule(void);
 void block(void);
 int unblock(int pid);
 

@@ -14,8 +14,6 @@ struct task_struct *list_head_to_task_struct(struct list_head *l)
   return list_entry( l, struct task_struct, list);
 }
 
-extern struct list_head blocked;
-
 int next_pid;
 int quantum_ticks;
 int pending_unblocks;
@@ -64,9 +62,7 @@ void cpu_idle(void)
 
 void init_freequeue(void) {
 	INIT_LIST_HEAD(&freequeue);
-	for (int i = 0; i < NR_TASKS; ++i) {
-		list_add_tail(&task[i].task.list, &freequeue);
-	}
+	for (int i = 0; i < NR_TASKS; ++i) list_add_tail(&task[i].task.list, &freequeue);
 }
 
 void init_readyqueue(void) {
@@ -104,7 +100,7 @@ void init_task1(void)
 	tss.esp0 = (unsigned long)&aux->stack[KERNEL_STACK_SIZE];
         set_cr3(re->dir_pages_baseAddr);	
 	
-	next_pid = rand() + 2;
+	next_pid = 2;
 }
 
 
