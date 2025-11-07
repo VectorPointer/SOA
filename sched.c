@@ -78,11 +78,16 @@ void init_idle (void)
 	// Inicializa la primera task_struct a partir de la freequeue
 	struct task_struct* re = list_head_to_task_struct(e);
 	re->PID = 0;
+	re->quantum = DEFAULT_QUANTUM;
+	re->pending_unblocks = 0;
+	re->state = ST_READY;
+
+	INIT_LIST_HEAD(&re->childs);
 	allocate_DIR(re);
 
 	// Inserta @cpu_idle al final del stack
 	union task_union* aux = (union task_union*)re;
-	aux->stack[KERNEL_STACK_SIZE - 1] = (unsigned long int)cpu_idle;
+	aux->stack[KERNEL_STACK_SIZE - 1] = (unsigned long int)&cpu_idle;
 	aux->stack[KERNEL_STACK_SIZE - 2] = 0;
 	re->k_esp = &aux->stack[KERNEL_STACK_SIZE - 2];
 	idle_task = re;

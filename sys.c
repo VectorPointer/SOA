@@ -23,6 +23,7 @@ extern struct list_head freequeue;
 extern struct list_head readyqueue;
 extern struct list_head blocked;
 
+extern struct task_struct *idle_task;
 extern int next_pid;
 
 int check_fd(int fd, int permissions)
@@ -119,6 +120,24 @@ void sys_exit()
 	// Free data estructure and resources
 	struct task_struct* exited = current();
 	page_table_entry* exited_pt = get_PT(exited);
+
+	struct  list_head *current_childs = list_first(&exited->childs);
+
+	if (exited->PID == 1) {
+		printk("\nInvalid task\n");
+		return;
+	}
+
+	if (current_childs != NULL) {
+		list_for_each(current_childs, &exited->childs)
+		{
+			list_add_tail(current_childs, &idle_task->childs);  
+			struct task_struct *child_pcb = list_head_to_task_struct(current_childs); 
+			child_pcb->parent = idle_task;
+			list_del(current_childs);
+		}
+	}
+
 	for(int i = 0; i < NUM_PAG_DATA; i++) {
 		free_frame(get_frame(exited_pt, i + PAG_LOG_INIT_DATA));
 		del_ss_pag(exited_pt, i + PAG_LOG_INIT_DATA);

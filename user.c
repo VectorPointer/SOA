@@ -49,7 +49,7 @@ int __attribute__ ((__section__(".text.main")))
 	write(1, a, strlen(a));
 	if (pid != 0) {
 		write(1, "HOLA", 4);
-		//block();
+		block();
 	}
 	else write(1, "ALGO", 4);
 	//exit();
