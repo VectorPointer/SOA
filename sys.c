@@ -46,7 +46,6 @@ int sys_fork()
 {
 	char* buff = "fork ejecutandose...";
 	printk(buff);
-	// Eliminar de la freequeue el primer elemento para usarlo en el idle
 	if (list_empty(&freequeue)) return -ENOMEM;
 	struct list_head * e = list_first(&freequeue);
 	list_del(e);
@@ -157,3 +156,12 @@ int sys_write(int fd, char* buffer, int size) {
 }
 
 int sys_gettime() { return zeos_ticks; }
+
+// No ha dado tiempo
+int sys_block() {
+
+}
+
+int sys_unblock() {
+
+}

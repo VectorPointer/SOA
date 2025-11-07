@@ -104,7 +104,7 @@ void init_task1(void)
 	tss.esp0 = (unsigned long)&aux->stack[KERNEL_STACK_SIZE];
         set_cr3(re->dir_pages_baseAddr);	
 	
-	next_pid = 2;
+	next_pid = rand() + 2;
 }
 
 

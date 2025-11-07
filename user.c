@@ -41,14 +41,14 @@ int __attribute__ ((__section__(".text.main")))
 	}
 	*/
 	// ESTO PETA
-	/*
+	
 	char a[64];
 	int pid = fork();
 	write(1, "\nFork pid:", 10);
 	itoa(pid, a);
 	write(1, a, strlen(a));
-	exit();
-	*/
+	//exit();
+	
   while(1) { 
 		  /*
 	int time = gettime();
