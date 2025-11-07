@@ -46,6 +46,16 @@ int sys_fork()
 
 void sys_exit()
 {  
+	// Free data estructure and resources
+	struct task_struct* extied = current();
+	page_entry_table* exitedPT = getPT(exited);
+	for(int i = 0; i < NUM_PAG_DATA; i++) {
+		int frame_act = get_frame(exited, i + PAG_LOG_INIT_DATA);
+		free_frame(frame_act);
+		del_ss_pag(frame_act, i + PAG_LOG_INIT_DATA)
+	}
+
+	// Use scheduler to select a new process to be executed and make a context switch
 }
 
 /*

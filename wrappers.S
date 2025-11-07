@@ -65,3 +65,16 @@ ENTRY(getpid)
         movl  %esp, %ebp
         sysenter
 
+ENTRY(exit)
+	push %ebp
+	movl %esp, %ebp
+	
+	movl $1, %eax
+
+	pushl %ebx
+        pushl %ecx
+        pushl %edx
+        pushl $sysenter_return   # mismo return que write
+        pushl %ebp
+        movl  %esp, %ebp
+        sysenter
