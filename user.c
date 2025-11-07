@@ -43,16 +43,18 @@ int __attribute__ ((__section__(".text.main")))
 	// ESTO PETA
 	
 	char a[64];
-	int pid = fork();
+	int pid = 2;//fork();
 	write(1, "\nFork pid:", 10);
 	itoa(pid, a);
 	write(1, a, strlen(a));
-	if (pid != 0) {
+	if (pid == 0) {
 		write(1, "HOLA", 4);
-		block();
+//		block();
 	}
-	else write(1, "ALGO", 4);
-	//exit();
+	else {
+		write(1, "ALGO", 4);
+	}
+		exit();
 	
   while(1) { 
 		  /*

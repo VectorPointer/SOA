@@ -47,8 +47,6 @@ int ret_from_fork();
 
 int sys_fork()
 {
-	char* buff = "fork ejecutandose...";
-	printk(buff);
 	if (list_empty(&freequeue)) return -ENOMEM;
 	struct list_head * e = list_first(&freequeue);
 	list_del(e);
@@ -96,20 +94,17 @@ int sys_fork()
 	set_cr3(get_DIR(current()));
 	ts_child->PID = next_pid++;
 	ts_child->state=ST_READY;
-	//list_add_tail(&ts_child->list, &readyqueue);
+	ts_child->parent = current();
 
-	// Emulamos el contenido que espera una llamada al task switch para que se pueda ejecutar */
-	// fake ebp
-	// ret
-	// @HANDLER
-	// CTX SW
-	// CTX HW
-	// ------
-	// CTX HW (5 regs) + CTX SW (11 regs) + @handler = 17 espacios de la pila = 0x11*/
-	int idx = 0x11 + 1;
-	((unsigned long *)KERNEL_ESP(child))[-(idx + 1)] = (unsigned long) 0; // Fake EBP
-	((unsigned long *)KERNEL_ESP(child))[-idx] = (unsigned long)&ret_from_fork; // @ret
-	ts_child->k_esp = &((unsigned long *)KERNEL_ESP(child))[-(idx + 1)];
+
+	INIT_LIST_HEAD(&ts_child->childs);
+	list_add_tail(&ts_child->list, &current()->childs);
+
+	child->stack[KERNEL_STACK_SIZE - 0x13] = 0; // ebp
+	child->stack[KERNEL_STACK_SIZE - 0x12] = (unsigned long)&ret_from_fork; // Return address
+
+	// esp points to fake ebp (it will pop and on top of the stack will be the ret from fork)
+	child->task.k_esp = (DWord*) &(child->stack[KERNEL_STACK_SIZE - 0x13]);
 
 	list_add_tail(&ts_child->list, &readyqueue);
 	return ts_child->PID;
