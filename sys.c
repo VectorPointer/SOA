@@ -17,12 +17,13 @@
 #define ESCRIPTURA 1
 
 extern int zeos_ticks;
+extern struct list_head freequeue;
 
 int check_fd(int fd, int permissions)
 {
-  if (fd!=1) return -9; /*EBADF*/
-  if (permissions!=ESCRIPTURA) return -13; /*EACCES*/
-  return 0;
+	if (fd!=1) return -9; /*EBADF*/
+	if (permissions!=ESCRIPTURA) return -13; /*EACCES*/
+	return 0;
 }
 
 int sys_ni_syscall()
@@ -37,25 +38,41 @@ int sys_getpid()
 
 int sys_fork()
 {
-  int PID=-1;
+	int PID=-1;
 
-  // creates the child process
-  
-  return PID;
+	// Eliminar de la freequeue el primer elemento para usarlo en el idle
+	if (list_empty(&freequeue)) return -1;
+	struct list_head * e = list_first(&freequeue);
+	list_del(e);
+
+	struct task_struct* ts_child = list_head_to_task_struct(e); 
+	copy_data(current(), ts_child, PAGE_SIZE);
+	allocate_DIR(ts_child);
+	int frame = alloc_frame();
+	if (frame < 0) return frame;
+	// puede q falte algo
+	page_table_entry* pt_child = get_PT(ts_child);
+	page_table_entry* pt_current = get_PT(current());
+	copy_data(pt_current, pt_child, NUM_PAG_KERNEL*sizeof(long int));	
+
+	
+	return PID;
 }
 
 void sys_exit()
 {  
 	// Free data estructure and resources
-	struct task_struct* extied = current();
-	page_entry_table* exitedPT = getPT(exited);
+	/*
+	struct task_struct* exited = current();
+	//page_table_entry* exitedPT = get_PT(exited);
 	for(int i = 0; i < NUM_PAG_DATA; i++) {
-		int frame_act = get_frame(exited, i + PAG_LOG_INIT_DATA);
-		free_frame(frame_act);
-		del_ss_pag(frame_act, i + PAG_LOG_INIT_DATA)
+	int frame_act = get_frame(exited, i + PAG_LOG_INIT_DATA);
+	free_frame(frame_act);
+	del_ss_pag(frame_act, i + PAG_LOG_INIT_DATA);
 	}
 
 	// Use scheduler to select a new process to be executed and make a context switch
+	*/
 }
 
 /*

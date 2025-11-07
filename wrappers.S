@@ -65,11 +65,25 @@ ENTRY(getpid)
         movl  %esp, %ebp
         sysenter
 
+ENTRY(fork)
+        pushl %ebp
+        movl  %esp, %ebp
+
+        movl  $2, %eax          # syscall number = 2 (fork)
+
+	pushl %ebx
+        pushl %ecx
+        pushl %edx
+        pushl $sysenter_return   # mismo return que write
+        pushl %ebp
+        movl  %esp, %ebp
+        sysenter
+
 ENTRY(exit)
 	push %ebp
 	movl %esp, %ebp
 	
-	movl $1, %eax
+	movl $1, %eax		# syscall number = 1 (exit)
 
 	pushl %ebx
         pushl %ecx
