@@ -22,7 +22,7 @@ ENTRY(write)
     # Rutina de retorno compartida
 sysenter_return:
         popl  %ebp               
-        popl  %edx 		# eliminar direccion de return (sysenter_return)               
+	addl $4, %esp
         popl  %edx               
         popl  %ecx               
         popl  %ebx               
@@ -92,3 +92,40 @@ ENTRY(exit)
         pushl %ebp
         movl  %esp, %ebp
         sysenter
+
+ENTRY(block)
+    pushl %ebp 
+    movl %esp, %ebp 
+
+    pushl %ebx 
+    pushl %esi 
+    pushl %edi 
+
+    movl $0x12, %eax 
+
+    pushl %ecx 
+    pushl %edx 
+    pushl $sysenter_return
+
+    push %ebp 
+    movl %esp, %ebp 
+    sysenter
+
+ENTRY(unblock)
+    pushl %ebp 
+    movl %esp, %ebp 
+
+    pushl %ebx 
+    pushl %esi 
+    pushl %edi 
+
+    movl 0x8(%ebp), %edx   # PID Parameter 
+    movl $0x13, %eax 
+
+    pushl %ecx 
+    pushl %edx 
+    pushl $sysenter_return
+
+    push %ebp 
+    movl %esp, %ebp 
+    sysenter

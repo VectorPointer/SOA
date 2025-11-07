@@ -19,6 +19,8 @@ struct task_struct {
   page_table_entry * dir_pages_baseAddr;
   DWord* k_esp;
   struct list_head list;
+  unsigned long quantum;
+  enum state_t state;
 };
 
 union task_union {
@@ -61,5 +63,8 @@ void sched_next_rr();
 void update_process_state_rr(struct task_struct *t, struct list_head *dest);
 int needs_sched_rr();
 void update_sched_data_rr();
+
+void block(void);
+int unblock(int pid);
 
 #endif  /* __SCHED_H__ */

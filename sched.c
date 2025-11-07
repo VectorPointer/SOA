@@ -16,6 +16,10 @@ struct task_struct *list_head_to_task_struct(struct list_head *l)
 
 extern struct list_head blocked;
 
+int next_pid;
+int quantum_ticks;
+int pending_unblocks;
+
 struct list_head freequeue;
 struct list_head readyqueue;
 struct task_struct* idle_task;	// task 0
@@ -99,6 +103,8 @@ void init_task1(void)
 	union task_union* aux = (union task_union*)re;
 	tss.esp0 = (unsigned long)&aux->stack[KERNEL_STACK_SIZE];
         set_cr3(re->dir_pages_baseAddr);	
+	
+	next_pid = 2;
 }
 
 
@@ -128,3 +134,48 @@ void inner_task_switch(union task_union* new) {
 	setEsp(new->task.k_esp);
 
 }
+
+void update_sched_data_rr (void) {
+	--quantum_ticks;
+}
+
+int needs_sched_rr (void) {
+	if (quantum_ticks > 0) return 0;
+	if (list_empty(&readyqueue)) {
+		quantum_ticks = current()->quantum;
+		return 0;
+	}
+	return 1;
+}
+
+void update_process_state_rr (struct task_struct *t, struct list_head *dst_queue) {
+	struct list_head* tmp_list = &t->list;
+	if (!(tmp_list->prev == NULL && tmp_list->next == NULL)) list_del(tmp_list);
+	if (dst_queue) list_add_tail(tmp_list, dst_queue);
+}
+
+void sched_next_rr (void) {
+	struct task_struct *next;
+	if (!list_empty(&readyqueue)) {
+		struct list_head *first = list_first(&readyqueue);
+		list_del(first);
+		next = list_head_to_task_struct(first);
+	}
+	else next = idle_task;
+	quantum_ticks = next->quantum;
+	task_switch((union task_union*)next);
+}
+
+void schedule () {
+	update_sched_data_rr();
+	if (needs_sched_rr()) {
+		update_process_state_rr(current(), &readyqueue);
+		sched_next_rr();
+	}
+}
+
+int get_quantum(struct task_struct *t) { return t->quantum; }
+void set_quantum(struct task_struct *t, int new_quantum) { t->quantum = new_quantum; }
+
+
+
