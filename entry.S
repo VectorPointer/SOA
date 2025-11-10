@@ -159,10 +159,6 @@ ENTRY(task_switch)
 	pop %ebp
 	ret
 
-ENTRY(ret_from_fork)
-	push %ebp
-	movl %esp, %ebp
-
 ENTRY(getEbp)
 	movl %ebp, %eax
 	ret

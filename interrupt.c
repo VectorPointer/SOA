@@ -122,6 +122,7 @@ void keyboard_routine() {
 void clock_routine() {
 	zeos_show_clock();
 	++zeos_ticks;
+	schedule();
 }
 
 void pagefault_routine(unsigned long pg_fault) {

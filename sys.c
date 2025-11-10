@@ -43,7 +43,7 @@ int sys_getpid()
 	return current()->PID;
 }
 
-int ret_from_fork();
+int ret_from_fork() { return 0; }
 
 int sys_fork()
 {
@@ -96,14 +96,11 @@ int sys_fork()
 	ts_child->state=ST_READY;
 	ts_child->parent = current();
 
-
 	INIT_LIST_HEAD(&ts_child->childs);
-	list_add_tail(&ts_child->list, &current()->childs);
+	//list_add_tail(&ts_child->list, &current()->childs);
 
 	child->stack[KERNEL_STACK_SIZE - 0x13] = 0; // ebp
 	child->stack[KERNEL_STACK_SIZE - 0x12] = (unsigned long)&ret_from_fork; // Return address
-
-	// esp points to fake ebp (it will pop and on top of the stack will be the ret from fork)
 	child->task.k_esp = (DWord*) &(child->stack[KERNEL_STACK_SIZE - 0x13]);
 
 	list_add_tail(&ts_child->list, &readyqueue);
