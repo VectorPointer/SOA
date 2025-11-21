@@ -6,6 +6,7 @@
 #include <segment.h>
 #include <errno.h>
 
+
 /**************************************************/
 /**** Save & Restore ******************************/
 /**                                              **/
@@ -16,9 +17,9 @@
 /**                                              **/
 /** Stack layout in 'systemCall':                **/
 /**                                              **/
-/**   0(%esp) - %edx    \                        **/
+/**   0(%esp) - %ebx    \                        **/
 /**   4(%esp) - %ecx     |                       **/
-/**   8(%esp) - %ebx     |                       **/
+/**   8(%esp) - %edx     |                       **/
 /**   C(%esp) - %esi     | Register saved        **/
 /**  10(%esp) - %edi     |  by 'save'            **/
 /**  14(%esp) - %ebp     |                       **/
@@ -44,131 +45,75 @@
       pushl %ebp; \
       pushl %edi; \
       pushl %esi; \
-      pushl %ebx; \
-      pushl %ecx; \
       pushl %edx; \
-      movl $__KERNEL_DS, %edx; \
-      movl %edx, %ds; \
-      movl %edx, %es; \
-
+      pushl %ecx; \
+      pushl %ebx; \
+      movl $__KERNEL_DS, %edx;    \
+      movl %edx, %ds;           \
+      movl %edx, %es
 
 #define RESTORE_ALL \
-      pop %edx; \
-      pop %ecx; \
-      pop %ebx; \
-      pop %esi; \
-      pop %edi; \
-      pop %ebp; \
-      pop %eax; \
-      pop %ds; \
-      pop %es; \
-      pop %fs; \
-      pop %gs ; \
+      popl %ebx;   \
+      popl %ecx;   \
+      popl %edx;   \
+      popl %esi;   \
+      popl %edi;   \
+      popl %ebp;   \
+      popl %eax;   \
+      popl %ds;    \
+      popl %es;    \
+      popl %fs;    \
+      popl %gs;
 
 #define EOI \
-	movb $0x20, %al; \
-	outb %al, $0x20; \
-
-ENTRY(keyboard_handler)
-	SAVE_ALL
-	EOI
-	call keyboard_routine;
-	RESTORE_ALL
-	iret;
-
+      movb $0x20, %al; \
+      outb %al, $0x20;
 
 ENTRY(clock_handler)
-	SAVE_ALL
-	EOI
-	call clock_routine;
-	RESTORE_ALL	
-	iret;
+      SAVE_ALL
+      pushl %eax;
+      call user_to_system;
+      popl %eax;
+      EOI
+      call clock_routine;
+      pushl %eax;
+      call system_to_user;
+      popl %eax;
+      RESTORE_ALL
+      iret;
+
+ENTRY(keyboard_handler)
+      SAVE_ALL
+      pushl %eax;
+      call user_to_system;
+      popl %eax;
+      EOI
+      call keyboard_routine;
+      pushl %eax;
+      call system_to_user;
+      popl %eax;
+      RESTORE_ALL
+      iret;
 
 ENTRY(system_call_handler)
-	SAVE_ALL
-	cmpl $0, %eax
-	jl err
-	cmpl $MAX_SYSCALL, %eax
-	jg err
-	call *sys_call_table(, %eax, 0x4)
-	jmp end
-err:
-	movl $-ENOSYS, %eax
-end:
-	movl %eax, 0x10(%esp)
-	RESTORE_ALL
-	iret
-
-ENTRY(writeMSR)	
-	push %ebp
-	movl %esp, %ebp	
-	
-	movl 8(%ebp), %ecx
-	movl 12(%ebp), %eax	
-	movl 16(%ebp), %edx
-	wrmsr
-	//movl %ebp, %esp
-	pop %ebp
-	ret
-	
-
-ENTRY(syscall_handler_sysenter)
 	push $__USER_DS
-	push %EBP // User stack address
+	push %ebp
 	pushfl
 	push $__USER_CS
-	push 4(%EBP) // User return address
-	SAVE_ALL
-	cmpl $0, %EAX
+	push 4(%ebp)
+	SAVE_ALL	// What about arg 6?
+	cmpl $0, %eax
 	jl sysenter_err
-	cmpl $MAX_SYSCALL, %EAX
+	cmpl $MAX_SYSCALL, %eax
 	jg sysenter_err
-	call *sys_call_table(, %EAX, 0x04)
+	call *sys_call_table(, %eax, 0x04)
 	jmp sysenter_fin
 sysenter_err:
-	movl $-ENOSYS, %EAX
+	movl $-ENOSYS, %eax
 sysenter_fin:
-	movl %EAX, 0x18(%ESP)
+	movl %eax, 0x18(%esp)
 	RESTORE_ALL
-	movl (%ESP), %EDX // Return address
-	movl 12(%ESP), %ECX // User stack address
-	sti // Enable interrupts again
+	movl (%esp), %edx // Return address
+	movl 12(%esp), %ecx	      // User stack address
+	sti
 	sysexit
-
-ENTRY(pagefault_handler)
-    push 0x4(%esp)
-    call pagefault_routine;
-
-ENTRY(task_switch)
-	push %ebp
-	movl %esp, %ebp
-	
-	push %esi
-	push %edi
-	push %ebx
-
-	push 8(%ebp)
-	call inner_task_switch
-
-	pop %ebx	// descartar parametro
-
-	pop %ebx
-	pop %edi
-	pop %esi	
-
-	pop %ebp
-	ret
-
-ENTRY(getEbp)
-	movl %ebp, %eax
-	ret
-
-ENTRY(setEsp)
-	push %ebp
-	movl %esp, %ebp
-
-	movl 8(%ebp), %esp
-
-	pop %ebp	
-	ret
-

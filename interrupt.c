@@ -6,11 +6,10 @@
 #include <segment.h>
 #include <hardware.h>
 #include <io.h>
-#include <libc.h>
+
+#include <sched.h>
 
 #include <zeos_interrupt.h>
-
-int zeos_ticks;
 
 Gate idt[IDT_ENTRIES];
 Register    idtR;
@@ -32,12 +31,22 @@ char char_map[] =
   '\0','\0'
 };
 
-void keyboard_handler();
-void clock_handler();
-void pagefault_handler();
-void system_call_handler();
-void syscall_handler_sysenter(); 
-void writeMSR(int msr, long unsigned int value);
+int zeos_ticks = 0;
+
+void clock_routine()
+{
+  zeos_show_clock();
+  zeos_ticks ++;
+  
+  schedule();
+}
+
+void keyboard_routine()
+{
+  unsigned char c = inb(0x60);
+  
+  if (c&0x80) printc_xy(0, 0, char_map[c&0x7f]);
+}
 
 void setInterruptHandler(int vector, void (*handler)(), int maxAccessibleFromPL)
 {
@@ -83,6 +92,18 @@ void setTrapHandler(int vector, void (*handler)(), int maxAccessibleFromPL)
   idt[vector].highOffset      = highWord((DWord)handler);
 }
 
+void clock_handler();
+void keyboard_handler();
+void system_call_handler();
+
+void setMSR(unsigned long msr_number, unsigned long high, unsigned long low);
+
+void setSysenter()
+{
+  setMSR(0x174, 0, __KERNEL_CS);
+  setMSR(0x175, 0, INITIAL_ESP);
+  setMSR(0x176, 0, (unsigned long)system_call_handler);
+}
 
 void setIdt()
 {
@@ -95,38 +116,9 @@ void setIdt()
   /* ADD INITIALIZATION CODE FOR INTERRUPT VECTOR */
   setInterruptHandler(32, clock_handler, 0);
   setInterruptHandler(33, keyboard_handler, 0);
-  setInterruptHandler(14, pagefault_handler, 0);
-  setTrapHandler(0x80, system_call_handler, 3);
 
-  writeMSR(0x174, __KERNEL_CS);
-  writeMSR(0x175, INITIAL_ESP);
-  writeMSR(0x176, (long unsigned int)syscall_handler_sysenter);
+  setSysenter();
+
   set_idt_reg(&idtR);
 }
 
-void keyboard_routine() {
-        static int posCol = 0; //Para poder poner mas de una letra
-        unsigned char sc = inb(0x60);
-        if ((sc & 0x80) == 0) {
-                char ch = char_map[sc & 0x7F];
-                if (!ch) ch = 'C';
-                printc_xy(posCol++, 24, ch);
-
-		//Testing task_switch
-		if (ch == 'C') task_switch(&task[0]);
-		else task_switch(&task[1]);
-		printk((char*) current()->k_esp);
-        }
-}
-
-void clock_routine() {
-	zeos_show_clock();
-	++zeos_ticks;
-	schedule();
-}
-
-void pagefault_routine(unsigned long pg_fault) {
-    printk("Process generates a PAGE FAULT exception at EIP: 0x");
-    print_hex(pg_fault);
-    while(1);
-}

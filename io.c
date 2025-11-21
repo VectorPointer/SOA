@@ -63,17 +63,3 @@ void printk(char *string)
   for (i = 0; string[i]; i++)
     printc(string[i]);
 }
-
-void print_hex(unsigned long n) {
-    char hex_digits[] = "0123456789ABCDEF";
-    char buf[17]; // 16 dígitos + terminador
-    int i;
-
-    for (i = 0; i < 16; i++) {
-        buf[15 - i] = hex_digits[n & 0xF]; // tomar último nibble
-        n >>= 4;
-    }
-    buf[16] = '\0';
-
-    printk(buf);
-}

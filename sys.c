@@ -13,29 +13,35 @@
 
 #include <sched.h>
 
+#include <p_stats.h>
+
 #include <errno.h>
 
 #define LECTURA 0
 #define ESCRIPTURA 1
 
-extern int zeos_ticks;
-extern struct list_head freequeue;
-extern struct list_head readyqueue;
-extern struct list_head blocked;
-
-extern struct task_struct *idle_task;
-extern int next_pid;
+void * get_ebp();
 
 int check_fd(int fd, int permissions)
 {
-	if (fd!=1) return -9; /*EBADF*/
-	if (permissions!=ESCRIPTURA) return -13; /*EACCES*/
-	return 0;
+  if (fd!=1) return -EBADF; 
+  if (permissions!=ESCRIPTURA) return -EACCES; 
+  return 0;
+}
+
+void user_to_system(void)
+{
+  update_stats(&(current()->p_stats.user_ticks), &(current()->p_stats.elapsed_total_ticks));
+}
+
+void system_to_user(void)
+{
+  update_stats(&(current()->p_stats.system_ticks), &(current()->p_stats.elapsed_total_ticks));
 }
 
 int sys_ni_syscall()
 {
-	return -38; /*ENOSYS*/
+	return -ENOSYS; 
 }
 
 int sys_getpid()
@@ -43,169 +49,198 @@ int sys_getpid()
 	return current()->PID;
 }
 
-int ret_from_fork() { return 0; }
+int global_PID=1000;
 
-int sys_fork()
+int ret_from_fork()
 {
-	if (list_empty(&freequeue)) return -ENOMEM;
-	struct list_head * e = list_first(&freequeue);
-	list_del(e);
+  return 0;
+}
 
-	struct task_struct* ts_child = list_head_to_task_struct(e); 
-	union task_union* child = (union task_union*) ts_child;
-	copy_data(current(), ts_child, PAGE_SIZE);
-	allocate_DIR(ts_child);
+int sys_fork(void)
+{
+  struct list_head *lhcurrent = NULL;
+  union task_union *uchild;
+  
+  /* Any free task_struct? */
+  if (list_empty(&freequeue)) return -ENOMEM;
 
-	page_table_entry* pt_child = get_PT(ts_child);
-	page_table_entry* pt_current = get_PT(current());
+  lhcurrent=list_first(&freequeue);
+  
+  list_del(lhcurrent);
+  
+  uchild=(union task_union*)list_head_to_task_struct(lhcurrent);
+  
+  /* Copy the parent's task struct to child's */
+  copy_data(current(), uchild, sizeof(union task_union));
+  
+  /* new pages dir */
+  allocate_DIR((struct task_struct*)uchild);
+  
+  /* Allocate pages for DATA+STACK */
+  int new_ph_pag, pag, i;
+  page_table_entry *process_PT = get_PT(&uchild->task);
+  for (pag=0; pag<NUM_PAG_DATA; pag++)
+  {
+    new_ph_pag=alloc_frame();
+    if (new_ph_pag!=-1) /* One page allocated */
+    {
+      set_ss_pag(process_PT, PAG_LOG_INIT_DATA+pag, new_ph_pag);
+    }
+    else /* No more free pages left. Deallocate everything */
+    {
+      /* Deallocate allocated pages. Up to pag. */
+      for (i=0; i<pag; i++)
+      {
+        free_frame(get_frame(process_PT, PAG_LOG_INIT_DATA+i));
+        del_ss_pag(process_PT, PAG_LOG_INIT_DATA+i);
+      }
+      /* Deallocate task_struct */
+      list_add_tail(lhcurrent, &freequeue);
+      
+      /* Return error */
+      return -EAGAIN; 
+    }
+  }
+
+  /* Copy parent's SYSTEM and CODE to child. */
+  page_table_entry *parent_PT = get_PT(current());
+  for (pag=0; pag<NUM_PAG_KERNEL; pag++)
+  {
+    set_ss_pag(process_PT, pag, get_frame(parent_PT, pag));
+  }
+  for (pag=0; pag<NUM_PAG_CODE; pag++)
+  {
+    set_ss_pag(process_PT, PAG_LOG_INIT_CODE+pag, get_frame(parent_PT, PAG_LOG_INIT_CODE+pag));
+  }
+  /* Copy parent's DATA to child. We will use TOTAL_PAGES-1 as a temp logical page to map to */
+  for (pag=NUM_PAG_KERNEL+NUM_PAG_CODE; pag<NUM_PAG_KERNEL+NUM_PAG_CODE+NUM_PAG_DATA; pag++)
+  {
+    /* Map one child page to parent's address space. */
+    set_ss_pag(parent_PT, pag+NUM_PAG_DATA, get_frame(process_PT, pag));
+    copy_data((void*)(pag<<12), (void*)((pag+NUM_PAG_DATA)<<12), PAGE_SIZE);
+    del_ss_pag(parent_PT, pag+NUM_PAG_DATA);
+  }
+  /* Deny access to the child's memory space */
+  set_cr3(get_DIR(current()));
+
+  uchild->task.PID=++global_PID;
+  uchild->task.state=ST_READY;
+
+  int register_ebp;		/* frame pointer */
+  /* Map Parent's ebp to child's stack */
+  register_ebp = (int) get_ebp();
+  register_ebp=(register_ebp - (int)current()) + (int)(uchild);
+
+  uchild->task.register_esp=register_ebp + sizeof(DWord);
+
+  DWord temp_ebp=*(DWord*)register_ebp;
+  /* Prepare child stack for context switch */
+  uchild->task.register_esp-=sizeof(DWord);
+  *(DWord*)(uchild->task.register_esp)=(DWord)&ret_from_fork;
+  uchild->task.register_esp-=sizeof(DWord);
+  *(DWord*)(uchild->task.register_esp)=temp_ebp;
+
+  /* Set stats to 0 */
+  init_stats(&(uchild->task.p_stats));
+
+  /* Queue child process into readyqueue */
+  uchild->task.state=ST_READY;
+  list_add_tail(&(uchild->task.list), &readyqueue);
+  
+  return uchild->task.PID;
+}
+
+#define TAM_BUFFER 512
+
+int sys_write(int fd, char *buffer, int nbytes) {
+char localbuffer [TAM_BUFFER];
+int bytes_left;
+int ret;
+
+	if ((ret = check_fd(fd, ESCRIPTURA)))
+		return ret;
+	if (nbytes < 0)
+		return -EINVAL;
+	if (!access_ok(VERIFY_READ, buffer, nbytes))
+		return -EFAULT;
 	
-	// Reservar memoria al hijo
-	int npages[NUM_PAG_DATA];
-	for (int i = 0; i < NUM_PAG_DATA; ++i) {
-		int frame = alloc_frame();
-		if (frame < 0) {
-			// Deshacer alocation
-			for (int j = 0; j < i; ++j) free_frame(npages[j]);
-			// Volver a ponerlo en la freequeue;
-			list_add_tail(&ts_child->list, &freequeue);
-			return -EAGAIN;
-		}
-		npages[i] = frame;
+	bytes_left = nbytes;
+	while (bytes_left > TAM_BUFFER) {
+		copy_from_user(buffer, localbuffer, TAM_BUFFER);
+		ret = sys_write_console(localbuffer, TAM_BUFFER);
+		bytes_left-=ret;
+		buffer+=ret;
 	}
-
-	// Kernel
-	for (int i = 0; i < NUM_PAG_KERNEL; ++i) 
-		set_ss_pag(pt_child, i, get_frame(pt_current, i));
-
-	// Code
-	for (int i = 0; i < NUM_PAG_CODE; ++i) 
-		set_ss_pag(pt_child, PAG_LOG_INIT_CODE + i, get_frame(pt_current, PAG_LOG_INIT_CODE + i));
-	
-	// User data + stack
-	for (int i = 0; i < NUM_PAG_DATA; ++i) 
-		set_ss_pag(pt_child, PAG_LOG_INIT_DATA + i, npages[i]); 
-
-	for (int i = NUM_PAG_KERNEL + NUM_PAG_CODE; i < NUM_PAG_CODE + NUM_PAG_KERNEL + NUM_PAG_DATA; ++i) {
-		set_ss_pag(pt_current, NUM_PAG_DATA + i, get_frame(pt_child, i));
-		copy_data((void *) (i << 12), (void *) ((NUM_PAG_DATA + i) << 12), PAGE_SIZE);
-		del_ss_pag(pt_current, NUM_PAG_DATA + i);
+	if (bytes_left > 0) {
+		copy_from_user(buffer, localbuffer,bytes_left);
+		ret = sys_write_console(localbuffer, bytes_left);
+		bytes_left-=ret;
 	}
+	return (nbytes-bytes_left);
+}
 
-	set_cr3(get_DIR(current()));
-	ts_child->PID = next_pid++;
-	ts_child->state=ST_READY;
-	ts_child->parent = current();
 
-	INIT_LIST_HEAD(&ts_child->childs);
-	//list_add_tail(&ts_child->list, &current()->childs);
+extern int zeos_ticks;
 
-	child->stack[KERNEL_STACK_SIZE - 0x13] = 0; // ebp
-	child->stack[KERNEL_STACK_SIZE - 0x12] = (unsigned long)&ret_from_fork; // Return address
-	child->task.k_esp = (DWord*) &(child->stack[KERNEL_STACK_SIZE - 0x13]);
-
-	list_add_tail(&ts_child->list, &readyqueue);
-	return ts_child->PID;
+int sys_gettime()
+{
+  return zeos_ticks;
 }
 
 void sys_exit()
 {  
-	// Free data estructure and resources
-	struct task_struct* exited = current();
-	page_table_entry* exited_pt = get_PT(exited);
+  int i;
 
-	struct  list_head *current_childs = list_first(&exited->childs);
+  page_table_entry *process_PT = get_PT(current());
 
-	if (exited->PID == 1) {
-		printk("\nInvalid task\n");
-		return;
-	}
-
-	if (current_childs != NULL) {
-		list_for_each(current_childs, &exited->childs)
-		{
-			list_add_tail(current_childs, &idle_task->childs);  
-			struct task_struct *child_pcb = list_head_to_task_struct(current_childs); 
-			child_pcb->parent = idle_task;
-			list_del(current_childs);
-		}
-	}
-
-	for(int i = 0; i < NUM_PAG_DATA; i++) {
-		free_frame(get_frame(exited_pt, i + PAG_LOG_INIT_DATA));
-		del_ss_pag(exited_pt, i + PAG_LOG_INIT_DATA);
-	}
-
-	exited->PID = -1;
-	exited->dir_pages_baseAddr = NULL;
-	update_process_state_rr(exited, &freequeue);
-	sched_next_rr();
-	// Use scheduler to select a new process to be executed and make a context switch
+  // Deallocate all the propietary physical pages
+  for (i=0; i<NUM_PAG_DATA; i++)
+  {
+    free_frame(get_frame(process_PT, PAG_LOG_INIT_DATA+i));
+    del_ss_pag(process_PT, PAG_LOG_INIT_DATA+i);
+  }
+  
+  /* Free task_struct */
+  list_add_tail(&(current()->list), &freequeue);
+  
+  current()->PID=-1;
+  
+  /* Restarts execution of the next process */
+  sched_next_rr();
 }
 
-/*
-fd: file descriptor. In this delivery it must always be 1.
-buffer: pointer to the bytes.
-size: number of bytes.
-return ’ Negative number in case of error (specifying the kind of error) and
-the number of bytes written if OK.
-*/
-int sys_write(int fd, char* buffer, int size) {
-	int fd_code = check_fd(fd, ESCRIPTURA);
-	if (fd_code < 0) return fd_code;
-	if (buffer == NULL) return -19; //-EFAULT
-	if (size < 0) return -22; // -EINVAl
-	if (size == 0) return 0;
-	if (!access_ok(VERIFY_READ, buffer, size)) return -19; //-EFAULT
-	char buff[256]; 
-	int res = 0;
-	while (size > 0) {
-		int real_size = (256 < size)? 256 : size; // min(size, 256)
-		copy_from_user(buffer, buff, real_size);
-		res += sys_write_console(buff, real_size);
-		buffer += real_size;
-		size -= real_size;
-	}
-	return res;
-}
-
-int sys_gettime() { return zeos_ticks; }
-
-void sys_block(void)
+/* System call to force a task switch */
+int sys_yield()
 {
-	struct task_struct *current_pcb = current();
-	int pending_unblocks;
-
-	pending_unblocks = current_pcb->pending_unblocks;
-
-	if (pending_unblocks == 0) {
-		current_pcb->state = ST_BLOCKED;
-		list_add_tail(&current_pcb->list, &blocked);
-		schedule();
-	}
-	else current_pcb->pending_unblocks -= 1;
+  force_task_switch();
+  return 0;
 }
 
-int sys_unblock(int PID) {
-	struct task_struct *unblocked_pcb;
-	struct list_head *unblocked_list;
+extern int remaining_quantum;
 
-	list_for_each(unblocked_list, &current()->childs)
-	{
-		unblocked_pcb = list_head_to_task_struct(unblocked_list);
-		if (unblocked_pcb->PID == PID) {
-			if (unblocked_pcb->state == ST_BLOCKED) {
-				unblocked_pcb->state = ST_READY;  // Change the state to ready
-				// unblocked_pcb->pending_unblocks = 0; // Reset pending unblocks
-				list_del(unblocked_list); // Remove from the blocked queue
-				list_add_tail(unblocked_list, &readyqueue); // Add to the ready queue
-				return 0;
-			}
-			// If the process is not blocked, return an error
-			else {
-				current()->pending_unblocks += 1; 
-				return 0; // Process not found
-			}
-		}
-	}
-	return -ECHILD; // Child not found
+int sys_get_stats(int pid, struct stats *st)
+{
+  int i;
+  
+  if (!access_ok(VERIFY_WRITE, st, sizeof(struct stats))) return -EFAULT; 
+  
+  if (pid<0) return -EINVAL;
+  for (i=0; i<NR_TASKS; i++)
+  {
+    if (task[i].task.PID==pid)
+    {
+      task[i].task.p_stats.remaining_ticks=remaining_quantum;
+      copy_to_user(&(task[i].task.p_stats), st, sizeof(struct stats));
+      return 0;
+    }
+  }
+  return -ESRCH; /*ESRCH */
+}
+
+int sys_thread_create(void (*function)(void* arg), void* parameter) {
+
+}
+
+int sys_thread_exit(void (*function)(void* arg), void* parameter) {
+  
 }
