@@ -117,7 +117,7 @@ ENTRY(ThreadCreate)
 	ret
 
 /* int ThreadExit(void) */
-ENTRY(ThreadCreate)
+ENTRY(ThreadExit)
 	pushl %ebp
 	movl %esp, %ebp
 	movl $33, %eax
