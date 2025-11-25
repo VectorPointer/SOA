@@ -50,6 +50,7 @@ int sys_getpid()
 }
 
 int global_PID=1000;
+int global_TID=1000;
 
 int ret_from_fork()
 {
@@ -124,6 +125,7 @@ int sys_fork(void)
   set_cr3(get_DIR(current()));
 
   uchild->task.PID=++global_PID;
+  uchild->task.TID=++global_TID;
   uchild->task.state=ST_READY;
 
   int register_ebp;		/* frame pointer */
@@ -204,6 +206,7 @@ void sys_exit()
   list_add_tail(&(current()->list), &freequeue);
   
   current()->PID=-1;
+  current()->TID=-1;
   
   /* Restarts execution of the next process */
   sched_next_rr();
@@ -225,6 +228,7 @@ int sys_get_stats(int pid, struct stats *st)
   if (!access_ok(VERIFY_WRITE, st, sizeof(struct stats))) return -EFAULT; 
   
   if (pid<0) return -EINVAL;
+  // Revisar funcionamiento pq deja de haber PIDs unicos, solo se devuelve el primero
   for (i=0; i<NR_TASKS; i++)
   {
     if (task[i].task.PID==pid)
@@ -238,9 +242,23 @@ int sys_get_stats(int pid, struct stats *st)
 }
 
 int sys_thread_create(void (*function)(void* arg), void* parameter) {
+    if (list_empty(&freequeue)) return -ENOMEM;
+    struct list_head *l = list_first(&freequeue);
+    list_del(l);
+    struct task_struct *c = list_head_to_task_struct(l);
+    union task_union *uc = (union task_union*)c;
 
+    // copiamos el task_union de current al nuevo thread
+    copy_data(current(), uc, sizeof(union task_union));
+    c->TID=++global_TID;
+
+    tss.esp0=(DWord)&(uc->stack[KERNEL_STACK_SIZE]);
+    setMSR(0x175, 0, (unsigned long)&(uc->stack[KERNEL_STACK_SIZE]));
+
+    return c->TID;
 }
 
-int sys_thread_exit(void (*function)(void* arg), void* parameter) {
+int sys_thread_exit(void) {
+    return 0;
   
 }

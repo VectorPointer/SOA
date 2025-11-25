@@ -18,6 +18,7 @@ enum state_t { ST_RUN, ST_READY, ST_BLOCKED };
 
 struct task_struct {
   int PID;			/* Process ID. This MUST be the first field of the struct. */
+  int TID;          /* thread ID. El PID puede estar ejecutado por varios threads, no es unico. */
   page_table_entry * dir_pages_baseAddr;
   struct list_head list;	/* Task struct enqueuing */
   int register_esp;		/* position in the stack */
@@ -39,6 +40,8 @@ extern struct task_struct *idle_task;
 #define KERNEL_ESP(t)       	(DWord) &(t)->stack[KERNEL_STACK_SIZE]
 
 #define INITIAL_ESP       	KERNEL_ESP(&task[1])
+
+#define DEFAULT_QUANTUM 10
 
 extern struct list_head freequeue;
 extern struct list_head readyqueue;
@@ -68,6 +71,8 @@ int allocate_DIR(struct task_struct *t);
 page_table_entry * get_PT (struct task_struct *t) ;
 
 page_table_entry * get_DIR (struct task_struct *t) ;
+
+void setMSR(unsigned long msr_number, unsigned long high, unsigned long low);
 
 /* Headers for the scheduling policy */
 void sched_next_rr();

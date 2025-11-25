@@ -79,8 +79,6 @@ void cpu_idle(void)
 	}
 }
 
-#define DEFAULT_QUANTUM 10
-
 int remaining_quantum=0;
 
 int get_quantum(struct task_struct *t)
@@ -165,6 +163,7 @@ void init_idle (void)
   union task_union *uc = (union task_union*)c;
 
   c->PID=0;
+  c->TID=0;
 
   c->total_quantum=DEFAULT_QUANTUM;
 
@@ -180,8 +179,6 @@ void init_idle (void)
   idle_task=c;
 }
 
-void setMSR(unsigned long msr_number, unsigned long high, unsigned long low);
-
 void init_task1(void)
 {
   struct list_head *l = list_first(&freequeue);
@@ -190,6 +187,7 @@ void init_task1(void)
   union task_union *uc = (union task_union*)c;
 
   c->PID=1;
+  c->TID=1;
 
   c->total_quantum=DEFAULT_QUANTUM;
 
@@ -219,6 +217,7 @@ void init_freequeue()
   for (i=0; i<NR_TASKS; i++)
   {
     task[i].task.PID=-1;
+    task[i].task.TID=-1;
     list_add_tail(&(task[i].task.list), &freequeue);
   }
 }
