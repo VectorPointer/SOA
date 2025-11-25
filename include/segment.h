@@ -18,6 +18,4 @@
 
 #define GDT_START  0x901b3  /* bootsect + gdt */
 
-#define PH_USER_START	0x100000
-
 #endif  /* __SEGMENT_H__ */

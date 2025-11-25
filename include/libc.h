@@ -7,18 +7,16 @@
 #define __LIBC_H__
 
 #include <stats.h>
-#include <errno.h>
-#include <types.h>
+
+extern int errno;
 
 int write(int fd, char *buffer, int size);
-
-int gettime();
-
-void perror(void);
 
 void itoa(int a, char *b);
 
 int strlen(char *a);
+
+void perror();
 
 int getpid();
 
@@ -26,8 +24,10 @@ int fork();
 
 void exit();
 
-void block(void);
+int yield();
 
-int unblock(int PID);
+int get_stats(int pid, struct stats *st);
+
+int ThreadCreate(void (*function)(void* arg), void* parameter); 
 
 #endif  /* __LIBC_H__ */
