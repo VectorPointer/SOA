@@ -41,12 +41,12 @@ void system_to_user(void)
 
 int sys_ni_syscall()
 {
-	return -ENOSYS; 
+    return -ENOSYS; 
 }
 
 int sys_getpid()
 {
-	return current()->PID;
+    return current()->PID;
 }
 
 int global_PID=1000;
@@ -159,26 +159,26 @@ char localbuffer [TAM_BUFFER];
 int bytes_left;
 int ret;
 
-	if ((ret = check_fd(fd, ESCRIPTURA)))
-		return ret;
-	if (nbytes < 0)
-		return -EINVAL;
-	if (!access_ok(VERIFY_READ, buffer, nbytes))
-		return -EFAULT;
-	
-	bytes_left = nbytes;
-	while (bytes_left > TAM_BUFFER) {
-		copy_from_user(buffer, localbuffer, TAM_BUFFER);
-		ret = sys_write_console(localbuffer, TAM_BUFFER);
-		bytes_left-=ret;
-		buffer+=ret;
-	}
-	if (bytes_left > 0) {
-		copy_from_user(buffer, localbuffer,bytes_left);
-		ret = sys_write_console(localbuffer, bytes_left);
-		bytes_left-=ret;
-	}
-	return (nbytes-bytes_left);
+    if ((ret = check_fd(fd, ESCRIPTURA)))
+        return ret;
+    if (nbytes < 0)
+        return -EINVAL;
+    if (!access_ok(VERIFY_READ, buffer, nbytes))
+        return -EFAULT;
+    
+    bytes_left = nbytes;
+    while (bytes_left > TAM_BUFFER) {
+        copy_from_user(buffer, localbuffer, TAM_BUFFER);
+        ret = sys_write_console(localbuffer, TAM_BUFFER);
+        bytes_left-=ret;
+        buffer+=ret;
+    }
+    if (bytes_left > 0) {
+        copy_from_user(buffer, localbuffer,bytes_left);
+        ret = sys_write_console(localbuffer, bytes_left);
+        bytes_left-=ret;
+    }
+    return (nbytes-bytes_left);
 }
 
 
@@ -241,7 +241,7 @@ int sys_get_stats(int pid, struct stats *st)
   return -ESRCH; /*ESRCH */
 }
 
-int sys_thread_create(void (*function)(void* arg), void* parameter) {
+int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthread_wrapper) {
     if (list_empty(&freequeue)) return -ENOMEM;
     struct list_head *l = list_first(&freequeue);
     list_del(l);
@@ -250,10 +250,33 @@ int sys_thread_create(void (*function)(void* arg), void* parameter) {
 
     // copiamos el task_union de current al nuevo thread
     copy_data(current(), uc, sizeof(union task_union));
-    c->TID=++global_TID;
+    c->TID = ++global_TID;
 
-    tss.esp0=(DWord)&(uc->stack[KERNEL_STACK_SIZE]);
-    setMSR(0x175, 0, (unsigned long)&(uc->stack[KERNEL_STACK_SIZE]));
+    // pila usuario, inicializar
+    int user_frame = alloc_frame();
+    if (user_frame == -1) {
+        list_add_tail(l, &freequeue);
+        return -ENOMEM;
+    }
+
+    int *user_stack_addr = (int*)((((int)get_DIR(c) << 10) + user_frame) << 12);
+    *user_stack_addr = (int)parameter;
+    *(user_stack_addr + 1) = (int)function;
+    *(user_stack_addr + 2) = 0;
+
+    // Kernel esp apunta a base de la pila + CTX_HW + CTX_SW + @ret, apunta a ebp
+    c->register_esp = (DWord)(&uc->stack[KERNEL_STACK_SIZE - 1 - (5 + 11 + 1)]);
+
+    uc->stack[KERNEL_STACK_SIZE - 2] = (DWord) user_stack_addr + 2; // esp
+    uc->stack[KERNEL_STACK_SIZE - 5] = (DWord)pthread_wrapper; // eip
+
+    
+    // Encolar en ready
+    c->state = ST_READY;
+    list_add_tail(&(c->list), &readyqueue);
+
+    // InicializarTLS
+    c->tls.errno = 0;
 
     return c->TID;
 }

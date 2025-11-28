@@ -16,6 +16,10 @@
 
 enum state_t { ST_RUN, ST_READY, ST_BLOCKED };
 
+struct tls_struct {
+    int errno;
+};
+
 struct task_struct {
   int PID;			/* Process ID. This MUST be the first field of the struct. */
   int TID;          /* thread ID. El PID puede estar ejecutado por varios threads, no es unico. */
@@ -25,6 +29,7 @@ struct task_struct {
   enum state_t state;		/* State of the process */
   int total_quantum;		/* Total quantum of the process */
   struct stats p_stats;		/* Process stats */
+  struct tls_struct tls;    /* Thread Local Storage */
 };
 
 union task_union {

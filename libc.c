@@ -52,3 +52,8 @@ void perror()
 
   write(1, buffer, strlen(buffer));
 }
+
+int pthread_wrapper(void (*function)(void* arg), void* parameter) {
+    function(parameter);
+    return ThreadExit();
+}

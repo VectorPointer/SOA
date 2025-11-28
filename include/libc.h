@@ -29,6 +29,9 @@ int yield();
 int get_stats(int pid, struct stats *st);
 
 int ThreadCreate(void (*function)(void* arg), void* parameter);
+
 int ThreadExit(void);
+
+int pthread_wrapper(void (*function)(void* arg), void* parameter);
 
 #endif  /* __LIBC_H__ */

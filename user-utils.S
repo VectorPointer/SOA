@@ -109,6 +109,7 @@ ENTRY(ThreadCreate)
 	movl $32, %eax
 	movl 0x8(%ebp), %ebx;	//arg
 	movl 0xC(%ebp), %ecx;	//parameter
+    movl pthread_wrapper, %edx;    //pthread_wrapper
 	call syscall_sysenter
 	popl %ebx
 	test %eax, %eax
