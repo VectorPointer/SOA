@@ -276,7 +276,7 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     list_add_tail(&(c->list), &readyqueue);
 
     // InicializarTLS
-    c->tls.errno = 0;
+    //Guardalo en la pila de usuario, en la parte de abajo o arriba, y para acceder a la TLS haces como hacias para acceder a la pirmera posicion de la pila de sistema.
 
     return c->TID;
 }
