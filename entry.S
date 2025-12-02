@@ -117,3 +117,8 @@ sysenter_fin:
 	movl 12(%esp), %ecx	      // User stack address
 	sti
 	sysexit
+
+/* Punto de entrada para threads nuevos - switch_stack salta aquí */
+ENTRY(ret_from_thread)
+	RESTORE_ALL
+	iret

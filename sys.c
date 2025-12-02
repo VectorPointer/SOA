@@ -15,6 +15,8 @@
 
 #include <p_stats.h>
 
+#include <segment.h>
+
 #include <errno.h>
 
 #define LECTURA 0
@@ -248,40 +250,85 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     struct task_struct *c = list_head_to_task_struct(l);
     union task_union *uc = (union task_union*)c;
 
-    // copiamos el task_union de current al nuevo thread
+    // Copiar el task_union de current al nuevo thread
     copy_data(current(), uc, sizeof(union task_union));
     c->TID = ++global_TID;
 
-    // pila usuario, inicializar
+    // Alocar frame para pila de usuario del thread
     int user_frame = alloc_frame();
     if (user_frame == -1) {
         list_add_tail(l, &freequeue);
         return -ENOMEM;
     }
-
-    int *user_stack_addr = (int*)((((int)get_DIR(c) << 10) + user_frame) << 12);
-    *user_stack_addr = (int)parameter;
-    *(user_stack_addr + 1) = (int)function;
-    *(user_stack_addr + 2) = 0;
-
-    // Kernel esp apunta a base de la pila + CTX_HW + CTX_SW + @ret, apunta a ebp
-    c->register_esp = (DWord)(&uc->stack[KERNEL_STACK_SIZE - 1 - (5 + 11 + 1)]);
-
-    uc->stack[KERNEL_STACK_SIZE - 2] = (DWord) user_stack_addr + 2; // esp
-    uc->stack[KERNEL_STACK_SIZE - 5] = (DWord)pthread_wrapper; // eip
-
     
-    // Encolar en ready
+    int thread_stack_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
+    
+    // Mapear frame en tabla de páginas del thread
+    page_table_entry *thread_PT = get_PT(c);
+    set_ss_pag(thread_PT, thread_stack_page, user_frame);
+    
+    // Mapear temporalmente para escribir
+    page_table_entry *current_PT = get_PT(current());
+    set_ss_pag(current_PT, thread_stack_page + 1, user_frame);
+    
+    int *user_stack_base = (int*)((thread_stack_page + 1) << 12);
+    user_stack_base[0] = 0;  // TLS: errno = 0
+    
+    // Argumentos en tope de pila
+    int *user_stack_top = user_stack_base + 1024;
+    user_stack_top[-1] = (int)parameter;
+    user_stack_top[-2] = (int)function;
+    user_stack_top[-3] = 0;
+    
+    del_ss_pag(current_PT, thread_stack_page + 1);
+    set_cr3(get_DIR(current()));
+
+    unsigned long user_esp = (thread_stack_page << 12) + PAGE_SIZE - 12;
+    
+    // CTX_HW para iret
+    uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;
+    uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;
+    uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;
+    uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;
+    uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)pthread_wrapper;
+    
+    // CTX_SW (SAVE_ALL)
+    uc->stack[KERNEL_STACK_SIZE - 6]  = __USER_DS;
+    uc->stack[KERNEL_STACK_SIZE - 7]  = __USER_DS;
+    uc->stack[KERNEL_STACK_SIZE - 8]  = __USER_DS;
+    uc->stack[KERNEL_STACK_SIZE - 9]  = __USER_DS;
+    uc->stack[KERNEL_STACK_SIZE - 10] = 0;
+    uc->stack[KERNEL_STACK_SIZE - 11] = 0;
+    uc->stack[KERNEL_STACK_SIZE - 12] = 0;
+    uc->stack[KERNEL_STACK_SIZE - 13] = 0;
+    uc->stack[KERNEL_STACK_SIZE - 14] = 0;
+    uc->stack[KERNEL_STACK_SIZE - 15] = 0;
+    uc->stack[KERNEL_STACK_SIZE - 16] = 0;
+    
+    // switch_stack: pop ebp, ret -> ret_from_thread -> RESTORE_ALL + iret
+    extern void ret_from_thread(void);
+    uc->stack[KERNEL_STACK_SIZE - 17] = (unsigned long)&ret_from_thread;
+    uc->stack[KERNEL_STACK_SIZE - 18] = 0;
+    
+    c->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 18];
+
     c->state = ST_READY;
     list_add_tail(&(c->list), &readyqueue);
-
-    // InicializarTLS
-    //Guardalo en la pila de usuario, en la parte de abajo o arriba, y para acceder a la TLS haces como hacias para acceder a la pirmera posicion de la pila de sistema.
 
     return c->TID;
 }
 
 int sys_thread_exit(void) {
+    page_table_entry *thread_PT = get_PT(current());
+    int thread_stack_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
+    
+    free_frame(get_frame(thread_PT, thread_stack_page));
+    del_ss_pag(thread_PT, thread_stack_page);
+    
+    list_add_tail(&(current()->list), &freequeue);
+    current()->PID = -1;
+    current()->TID = -1;
+    
+    sched_next_rr(); // nunca retorna
     return 0;
-  
 }

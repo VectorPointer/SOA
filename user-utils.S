@@ -33,7 +33,11 @@ ENTRY(write)
 /* Common code for negative return */
 nok:
 	neg %eax
-	mov %eax, errno
+	pushl %ecx
+	movl %esp, %ecx
+	andl $0xFFFFF000, %ecx
+	movl %eax, (%ecx)
+	popl %ecx
 	mov $-1, %eax
 	popl %ebp
 	ret
@@ -107,9 +111,9 @@ ENTRY(ThreadCreate)
 	movl %esp, %ebp
 	pushl %ebx;  // Save EBX, ESI and EDI if modified
 	movl $32, %eax
-	movl 0x8(%ebp), %ebx;	//arg
-	movl 0xC(%ebp), %ecx;	//parameter
-    movl pthread_wrapper, %edx;    //pthread_wrapper
+	movl 0x8(%ebp), %ebx	//arg
+	movl 0xC(%ebp), %ecx	//parameter
+	movl $pthread_wrapper, %edx	//pthread_wrapper
 	call syscall_sysenter
 	popl %ebx
 	test %eax, %eax

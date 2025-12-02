@@ -6,8 +6,28 @@
 
 #include <types.h>
 
-int errno;
 int REGS[7]; // Space to save REGISTERS
+
+// TLS: errno en base de página de pila (ESP & 0xFFFFF000)
+int get_errno() {
+    int val;
+    __asm__ __volatile__ (
+        "movl %%esp, %%eax\n\t"
+        "andl $0xFFFFF000, %%eax\n\t"
+        "movl (%%eax), %0"
+        : "=r" (val) : : "%eax"
+    );
+    return val;
+}
+
+void set_errno(int val) {
+    __asm__ __volatile__ (
+        "movl %%esp, %%eax\n\t"
+        "andl $0xFFFFF000, %%eax\n\t"
+        "movl %0, (%%eax)"
+        : : "r" (val) : "%eax"
+    );
+}
 
 void itoa(int a, char *b)
 {
@@ -48,7 +68,7 @@ void perror()
 {
   char buffer[256];
 
-  itoa(errno, buffer);
+  itoa(get_errno(), buffer);
 
   write(1, buffer, strlen(buffer));
 }
