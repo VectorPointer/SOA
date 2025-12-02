@@ -50,8 +50,8 @@ void test2_shared_memory() {
 
 // TEST 3: TLS errno independiente
 void test3_thread_func(void* a) {
-    set_errno(42);
-    thread_errno_value = get_errno();
+    errno = 42;
+    thread_errno_value = errno;
     thread_finished = 1;
 }
 

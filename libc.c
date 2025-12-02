@@ -9,25 +9,8 @@
 int REGS[7]; // Space to save REGISTERS
 
 // TLS: errno en base de página de pila (ESP & 0xFFFFF000)
-int get_errno() {
-    int val;
-    __asm__ __volatile__ (
-        "movl %%esp, %%eax\n\t"
-        "andl $0xFFFFF000, %%eax\n\t"
-        "movl (%%eax), %0"
-        : "=r" (val) : : "%eax"
-    );
-    return val;
-}
-
-void set_errno(int val) {
-    __asm__ __volatile__ (
-        "movl %%esp, %%eax\n\t"
-        "andl $0xFFFFF000, %%eax\n\t"
-        "movl %0, (%%eax)"
-        : : "r" (val) : "%eax"
-    );
-}
+// La implementación está en entry.S
+extern int* __get_errno_location(void);
 
 void itoa(int a, char *b)
 {
@@ -68,7 +51,7 @@ void perror()
 {
   char buffer[256];
 
-  itoa(get_errno(), buffer);
+  itoa(errno, buffer);
 
   write(1, buffer, strlen(buffer));
 }

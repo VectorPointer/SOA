@@ -8,9 +8,9 @@
 
 #include <stats.h>
 
-/* errno en TLS - usar get_errno() y set_errno() */
-int get_errno();
-void set_errno(int val);
+/* errno en TLS */
+extern int* __get_errno_location(void);
+#define errno (*__get_errno_location())
 
 int write(int fd, char *buffer, int size);
 

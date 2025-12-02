@@ -131,3 +131,8 @@ ENTRY(ThreadExit)
 	js nok	// if (eax < 0) -> 
 	popl %ebp
 	ret
+
+ENTRY(__get_errno_location)
+    movl %esp, %eax
+    andl $0xFFFFF000, %eax
+    ret
