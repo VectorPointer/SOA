@@ -118,9 +118,14 @@ sysenter_fin:
 	sti
 	sysexit
 
-/* Punto de entrada para threads nuevos - switch_stack salta aquí */
-ENTRY(ret_from_thread)
-	RESTORE_ALL
+/* Punto de entrada genérico para saltar a usuario via iret */
+/* Usado por threads nuevos y cualquier código que necesite iret */
+ENTRY(iret_to_user)
+	movl $__USER_DS, %eax
+	movl %eax, %ds
+	movl %eax, %es
+	movl %eax, %fs
+	movl %eax, %gs
 	iret
 
 ENTRY(pagefault_handler)

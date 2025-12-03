@@ -86,16 +86,15 @@ Implementación paso a paso:
    - stack[KERNEL_STACK_SIZE - 4] = __USER_CS (CS)
    - stack[KERNEL_STACK_SIZE - 5] = pthread_wrapper (EIP)
 
-6. Configurar contexto de software (CTX_SW) para RESTORE_ALL:
-   - Inicializa los registros de segmento (gs, fs, es, ds) a __USER_DS
-   - Inicializa registros generales (eax, ebp, edi, esi, edx, ecx, ebx) a 0
+6. Configurar stack para switch_stack (SIN CTX_SW):
+   - stack[KERNEL_STACK_SIZE - 6] = iret_to_user (dirección de retorno)
+   - stack[KERNEL_STACK_SIZE - 7] = 0 (ebp falso)
+   - register_esp apunta a stack[KERNEL_STACK_SIZE - 7]
+   
+   NOTA: No se configura CTX_SW porque iret_to_user configura los segmentos
+   directamente antes de hacer iret. Esto es más eficiente.
 
-7. Configurar stack para switch_stack:
-   - stack[KERNEL_STACK_SIZE - 17] = ret_from_thread (dirección de retorno)
-   - stack[KERNEL_STACK_SIZE - 18] = 0 (ebp falso)
-   - register_esp apunta a stack[KERNEL_STACK_SIZE - 18]
-
-8. Finalizar:
+7. Finalizar:
    - Incrementa thread_count del proceso padre
    - Añade el thread a readyqueue
    - Retorna el TID del nuevo thread
@@ -301,18 +300,31 @@ que a su vez ejecutará la función del usuario y llamará a ThreadExit.
         ret
 
 ================================================================================
-7. PUNTO DE ENTRADA PARA NUEVOS THREADS (entry.S)
+7. TRANSICIÓN A MODO USUARIO PARA THREADS (entry.S)
 ================================================================================
 
-    ENTRY(ret_from_thread)
-        RESTORE_ALL
+Los threads NO usan RESTORE_ALL ni un punto de entrada especial. En su lugar,
+usan la función genérica iret_to_user que simplemente configura los segmentos
+de datos y ejecuta iret:
+
+    ENTRY(iret_to_user)
+        movl $__USER_DS, %eax
+        movl %eax, %ds
+        movl %eax, %es
+        movl %eax, %fs
+        movl %eax, %gs
         iret
 
 Cuando un nuevo thread es schedulado por primera vez:
-1. switch_stack restaura ebp y hace ret a ret_from_thread
-2. ret_from_thread ejecuta RESTORE_ALL (restaura registros del CTX_SW)
+1. switch_stack hace pop ebp y ret -> salta a iret_to_user
+2. iret_to_user configura los registros de segmento para modo usuario
 3. iret restaura el contexto de hardware (CS, EIP, EFLAGS, SS, ESP)
 4. El thread comienza a ejecutar en pthread_wrapper con su pila de usuario
+
+Ventajas de este enfoque:
+- No hay CTX_SW (contexto software) que guardar/restaurar para threads nuevos
+- El stack del kernel solo contiene CTX_HW (5 valores para iret) + ebp + ret addr
+- Código más simple y eficiente
 
 ================================================================================
 8. LAYOUT DE MEMORIA - SLOTS DE PILA
@@ -433,6 +445,11 @@ COMPLETADOS:
    - TLS en posición fija al tope del slot
    - Cálculo de slot basado en índice del task
 
+✅ TODO 6: ThreadCreate sin contexto SW
+   - Threads usan iret_to_user directamente (no ret_from_thread)
+   - No se configura CTX_SW, solo CTX_HW + ebp + ret addr
+   - iret_to_user configura segmentos y hace iret
+
 ✅ TODO 9: ThreadExit pila multi-página
    - sys_thread_exit libera todas las páginas del slot (STACK_SLOT_PAGES)
    - Limpia correctamente mapeos y frames
@@ -445,7 +462,6 @@ PENDIENTES:
 ❌ TODO 2: Eliminar distinción thread master
 ❌ TODO 3: sys_fork: copiar pila usuario  
 ❌ TODO 4: sys_exit: eliminar todos threads
-❌ TODO 6: ThreadCreate: sin contexto SW (threads vuelven directo a usuario)
 ❌ TODO 7: ThreadCreate: conteo threads anidados incorrecto
 ❌ TODO 8: ThreadExit: cualquier thread puede ser último
 

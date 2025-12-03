@@ -306,32 +306,19 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     // ESP apunta a ret addr: tope del slot - sizeof(tls) - 12
     unsigned long user_esp = ((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls) - 12;
     
-    // CTX_HW para iret
-    uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;
-    uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;
-    uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;
-    uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;
-    uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)pthread_wrapper;
+    // CTX_HW para iret (el thread salta directamente a usuario)
+    uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;                        // SS
+    uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;                         // ESP
+    uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;                            // EFLAGS (IF=1)
+    uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;                        // CS
+    uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)pthread_wrapper;   // EIP
     
-    // CTX_SW (SAVE_ALL)
-    uc->stack[KERNEL_STACK_SIZE - 6]  = __USER_DS;
-    uc->stack[KERNEL_STACK_SIZE - 7]  = __USER_DS;
-    uc->stack[KERNEL_STACK_SIZE - 8]  = __USER_DS;
-    uc->stack[KERNEL_STACK_SIZE - 9]  = __USER_DS;
-    uc->stack[KERNEL_STACK_SIZE - 10] = 0;
-    uc->stack[KERNEL_STACK_SIZE - 11] = 0;
-    uc->stack[KERNEL_STACK_SIZE - 12] = 0;
-    uc->stack[KERNEL_STACK_SIZE - 13] = 0;
-    uc->stack[KERNEL_STACK_SIZE - 14] = 0;
-    uc->stack[KERNEL_STACK_SIZE - 15] = 0;
-    uc->stack[KERNEL_STACK_SIZE - 16] = 0;
+    // switch_stack: pop ebp, ret -> iret_to_user -> iret a pthread_wrapper
+    extern void iret_to_user(void);
+    uc->stack[KERNEL_STACK_SIZE - 6] = (unsigned long)&iret_to_user;     // ret addr
+    uc->stack[KERNEL_STACK_SIZE - 7] = 0;                                // fake ebp
     
-    // switch_stack: pop ebp, ret -> ret_from_thread -> RESTORE_ALL + iret
-    extern void ret_from_thread(void);
-    uc->stack[KERNEL_STACK_SIZE - 17] = (unsigned long)&ret_from_thread;
-    uc->stack[KERNEL_STACK_SIZE - 18] = 0;
-    
-    c->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 18];
+    c->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 7];
 
     c->state = ST_READY;
     c->thread_count = 0;
