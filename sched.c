@@ -165,6 +165,7 @@ void init_idle (void)
   c->PID=0;
   c->TID=0;
   c->thread_count=0;
+  c->user_stack_base=-1;  /* idle no usa pila de usuario */
 
   c->total_quantum=DEFAULT_QUANTUM;
 
@@ -203,10 +204,28 @@ void init_task1(void)
 
   set_user_pages(c);
 
+  /* Crear pila de usuario para task1 */
+  int task_idx = ((int)c - (int)task) / sizeof(union task_union);
+  c->user_stack_base = STACK_SLOT_BASE(task_idx);
+  
+  page_table_entry *PT = get_PT(c);
+  int i;
+  /* Asignar STACK_INITIAL_PAGES páginas en el tope del slot */
+  for (i = 0; i < STACK_INITIAL_PAGES; i++) {
+    int frame = alloc_frame();
+    int page = c->user_stack_base + STACK_SLOT_PAGES - 1 - i;
+    set_ss_pag(PT, page, frame);
+  }
+
   tss.esp0=(DWord)&(uc->stack[KERNEL_STACK_SIZE]);
   setMSR(0x175, 0, (unsigned long)&(uc->stack[KERNEL_STACK_SIZE]));
 
   set_cr3(c->dir_pages_baseAddr);
+  
+  /* Inicializar TLS después de activar paginación */
+  struct tls *tls_ptr = (struct tls*)(((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls));
+  tls_ptr->errno = 0;
+  tls_ptr->self = tls_ptr;
 }
 
 void init_freequeue()
@@ -220,6 +239,7 @@ void init_freequeue()
   {
     task[i].task.PID=-1;
     task[i].task.TID=-1;
+    task[i].task.user_stack_base=-1;
     list_add_tail(&(task[i].task.list), &freequeue);
   }
 }

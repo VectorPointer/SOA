@@ -21,6 +21,7 @@ struct task_struct {
   int TID;          /* thread ID. El PID puede estar ejecutado por varios threads, no es unico. */
   int thread_count; /* Numero de threads del proceso */
   page_table_entry * dir_pages_baseAddr;
+  int user_stack_base;  /* Página lógica base del slot de pila de usuario */
   struct list_head list;	/* Task struct enqueuing */
   int register_esp;		/* position in the stack */
   enum state_t state;		/* State of the process */
@@ -30,6 +31,7 @@ struct task_struct {
 
 struct tls {
   int errno;
+  struct tls *self;  /* Puntero a sí mismo para que el código de usuario pueda encontrar el TLS */
 };
 
 union task_union {

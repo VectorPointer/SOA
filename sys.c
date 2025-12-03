@@ -255,29 +255,46 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     copy_data(current(), uc, sizeof(union task_union));
     c->TID = ++global_TID;
 
-    // Alocar frame para pila de usuario del thread
-    int user_frame = alloc_frame();
-    if (user_frame == -1) {
-        list_add_tail(l, &freequeue);
-        return -ENOMEM;
+    // Calcular slot de pila basado en índice en task[]
+    int task_idx = ((int)c - (int)task) / sizeof(union task_union);
+    c->user_stack_base = STACK_SLOT_BASE(task_idx);
+    
+    // Alocar frames para pila de usuario del thread (STACK_INITIAL_PAGES páginas)
+    int frames[STACK_INITIAL_PAGES];
+    int i;
+    for (i = 0; i < STACK_INITIAL_PAGES; i++) {
+        frames[i] = alloc_frame();
+        if (frames[i] == -1) {
+            // Liberar frames ya alocados
+            int j;
+            for (j = 0; j < i; j++) free_frame(frames[j]);
+            list_add_tail(l, &freequeue);
+            return -ENOMEM;
+        }
     }
     
-    int thread_stack_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
+    // Mapear frames en la tabla de páginas (compartida con el proceso)
+    // Las páginas van en el tope del slot
+    page_table_entry *PT = get_PT(c);
+    for (i = 0; i < STACK_INITIAL_PAGES; i++) {
+        int page = c->user_stack_base + STACK_SLOT_PAGES - 1 - i;
+        set_ss_pag(PT, page, frames[i]);
+    }
     
-    // Mapear frame en tabla de páginas del thread
-    page_table_entry *thread_PT = get_PT(c);
-    set_ss_pag(thread_PT, thread_stack_page, user_frame);
-    
-    // Mapear temporalmente para escribir
+    // Mapear temporalmente la página del tope para escribir TLS y parámetros
     page_table_entry *current_PT = get_PT(current());
-    set_ss_pag(current_PT, thread_stack_page + 1, user_frame);
+    int temp_page = TOTAL_PAGES - 1;  // Usar última página como temporal
+    set_ss_pag(current_PT, temp_page, frames[0]);  // frames[0] es el tope
     
-   // Configurar el TLS  + el paso de parametros 
-    int *page_top = (int*)(((thread_stack_page + 1) << 12) + PAGE_SIZE);
+    // Configurar el TLS + el paso de parámetros
+    // TLS está en el tope fijo del SLOT (no de la página actual)
+    int *slot_top = (int*)((temp_page << 12) + PAGE_SIZE);
     
-    // TLS en el tope de la página
-    struct tls *tls_ptr = (struct tls*)(page_top) - 1;  // Justo antes del tope
+    // TLS en el tope del slot
+    struct tls *tls_ptr = (struct tls*)(slot_top) - 1;
     tls_ptr->errno = 0;
+    // Calcular dirección real del TLS (en espacio del thread, no temporal)
+    tls_ptr->self = (struct tls*)(((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls));
     
     // Parámetros para pthread_wrapper (debajo del TLS)
     int *params = (int*)tls_ptr;
@@ -285,11 +302,11 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     params[-2] = (int)function;      // arg1 para pthread_wrapper
     params[-3] = 0;                  // return address (fake)
     
-    del_ss_pag(current_PT, thread_stack_page + 1);
+    del_ss_pag(current_PT, temp_page);
     set_cr3(get_DIR(current()));
 
-    // ESP apunta a ret addr (tope - sizeof(tls) - 12)
-    unsigned long user_esp = (thread_stack_page << 12) + PAGE_SIZE - sizeof(struct tls) - 12;
+    // ESP apunta a ret addr: tope del slot - sizeof(tls) - 12
+    unsigned long user_esp = ((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls) - 12;
     
     // CTX_HW para iret
     uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;
@@ -319,8 +336,8 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     c->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 18];
 
     c->state = ST_READY;
-    c->thread_count = 0; // Los threads hijos no tienen su propio contador
-    current()->thread_count++; // Incrementar contador del proceso padre
+    c->thread_count = 0;
+    current()->thread_count++;
     list_add_tail(&(c->list), &readyqueue);
 
     return c->TID;
@@ -349,15 +366,21 @@ int sys_thread_exit(void) {
         main_thread->thread_count--;
     }
     
-    // Liberar pila del thread
-    page_table_entry *thread_PT = get_PT(current());
-    int thread_stack_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
+    // Liberar todas las páginas de la pila del thread
+    page_table_entry *PT = get_PT(current());
+    int stack_base = current()->user_stack_base;
     
-    if (thread_PT[thread_stack_page].bits.present) {
-        free_frame(get_frame(thread_PT, thread_stack_page));
-        del_ss_pag(thread_PT, thread_stack_page);
+    if (stack_base >= 0) {
+        for (i = 0; i < STACK_SLOT_PAGES; i++) {
+            int page = stack_base + i;
+            if (PT[page].bits.present) {
+                free_frame(get_frame(PT, page));
+                del_ss_pag(PT, page);
+            }
+        }
     }
     
+    current()->user_stack_base = -1;
     list_add_tail(&(current()->list), &freequeue);
     current()->PID = -1;
     current()->TID = -1;

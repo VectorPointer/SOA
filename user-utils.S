@@ -34,10 +34,16 @@ ENTRY(write)
 nok:
 	neg %eax
 	pushl %ecx
+	pushl %edx
+	/* Calcular dirección del TLS (mismo cálculo que __get_errno_location) */
 	movl %esp, %ecx
-	andl $0xFFFFF000, %ecx
-	addl $0xFFC, %ecx       // TLS está en tope - sizeof(struct tls) = tope - 4
+	shrl $12, %ecx          // ecx = página actual
+	andl $0xFFFFFFF8, %ecx  // ecx = slot_base_page
+	addl $8, %ecx           // ecx = slot_base_page + STACK_SLOT_PAGES
+	shll $12, %ecx          // ecx = slot_top_addr
+	subl $8, %ecx           // ecx = tls_addr
 	movl %eax, (%ecx)       // Guarda en tls->errno (primer campo)
+	popl %edx
 	popl %ecx
 	mov $-1, %eax
 	popl %ebp
@@ -134,7 +140,17 @@ ENTRY(ThreadExit)
 	ret
 
 ENTRY(__get_errno_location)
+    /* Calcular dirección del TLS basándose en el slot de pila
+     * STACK_SLOT_PAGES = 8, slots alineados a 8 páginas
+     * slot_base_page = (ESP >> 12) & ~(STACK_SLOT_PAGES - 1)
+     * slot_top_addr = (slot_base_page + STACK_SLOT_PAGES) << 12
+     * tls_addr = slot_top_addr - sizeof(struct tls)
+     * sizeof(struct tls) = 8 (errno + self)
+     */
     movl %esp, %eax
-    andl $0xFFFFF000, %eax
-    addl $0xFFC, %eax       // PAGE_SIZE - sizeof(struct tls) = tope - 4 (apunta a tls->errno)
+    shrl $12, %eax          // eax = página actual
+    andl $0xFFFFFFF8, %eax  // eax = slot_base_page (alinear a 8)
+    addl $8, %eax           // eax = slot_base_page + STACK_SLOT_PAGES
+    shll $12, %eax          // eax = slot_top_addr
+    subl $8, %eax           // eax = tls_addr (errno está al inicio del struct)
     ret
