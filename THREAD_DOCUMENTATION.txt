@@ -1,0 +1,391 @@
+================================================================================
+                    DOCUMENTACIÓN DE SOPORTE DE THREADS EN ZeOS
+================================================================================
+
+Este documento describe la implementación del soporte de threads en el sistema
+operativo ZeOS, incluyendo las system calls, el manejo de TLS (Thread Local
+Storage), el crecimiento dinámico de pila, y las estructuras de datos utilizadas.
+
+================================================================================
+1. ESTRUCTURAS DE DATOS
+================================================================================
+
+1.1 task_struct (include/sched.h)
+---------------------------------
+Se añadió el campo thread_count para rastrear el número de threads por proceso y TID para identificar el thread dentro de un proceso:
+
+    struct task_struct {
+        int PID;              // Process ID
+        int TID;              // Thread ID (único para cada thread)
+        int thread_count;     // Número de threads hijos del proceso
+        page_table_entry * dir_pages_baseAddr;
+        struct list_head list;
+        int register_esp;
+        enum state_t state;
+        int total_quantum;
+        struct stats p_stats;
+    };
+
+1.2 TLS - Thread Local Storage (include/sched.h)
+------------------------------------------------
+Estructura para almacenamiento local del thread:
+
+    struct tls {
+        int errno;
+    };
+
+El TLS se almacena en el TOPE de la página de pila del thread (offset -4 desde el final).
+Esta puesto como struct por si se necesita meter mas valores sea mas modular.
+
+================================================================================
+2. SYSTEM CALLS
+================================================================================
+
+2.1 sys_thread_create (sys.c)
+-----------------------------
+Prototipo: int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthread_wrapper)
+
+Esta función crea un nuevo thread que ejecutará la función especificada.
+
+Implementación paso a paso:
+
+1. Verificar disponibilidad de task_struct:
+   - Si freequeue está vacía, retorna -ENOMEM
+
+2. Obtener y configurar task_struct:
+   - Extrae un task_struct de freequeue
+   - Copia el task_union del proceso actual (hereda configuración)
+   - Asigna un nuevo TID único (global_TID++)
+
+3. Asignar pila de usuario:
+   - Aloca un frame físico para la pila del thread
+   - La página lógica de la pila es: PAG_LOG_INIT_DATA + NUM_PAG_DATA
+   - Mapea el frame en la tabla de páginas del thread
+
+4. Inicializar contenido de la pila:
+   - Mapea temporalmente el frame en el proceso actual para escribir
+   - Configura el TLS usando struct tls en el tope de la página:
+     * struct tls *tls_ptr = (struct tls*)(page_top) - 1
+     * tls_ptr->errno = 0  (errno inicializado a 0)
+   - Configura los parámetros para pthread_wrapper (debajo del TLS):
+     * params[-1] = parameter  (arg2 para pthread_wrapper)
+     * params[-2] = function   (arg1 para pthread_wrapper)
+     * params[-3] = 0          (return address falso)
+   - Desmapea la página temporal
+
+5. Configurar contexto de hardware (CTX_HW) para iret:
+   - stack[KERNEL_STACK_SIZE - 1] = __USER_DS (SS)
+   - stack[KERNEL_STACK_SIZE - 2] = user_esp (ESP inicial)
+   - stack[KERNEL_STACK_SIZE - 3] = 0x200 (EFLAGS con interrupciones habilitadas)
+   - stack[KERNEL_STACK_SIZE - 4] = __USER_CS (CS)
+   - stack[KERNEL_STACK_SIZE - 5] = pthread_wrapper (EIP)
+
+6. Configurar contexto de software (CTX_SW) para RESTORE_ALL:
+   - Inicializa los registros de segmento (gs, fs, es, ds) a __USER_DS
+   - Inicializa registros generales (eax, ebp, edi, esi, edx, ecx, ebx) a 0
+
+7. Configurar stack para switch_stack:
+   - stack[KERNEL_STACK_SIZE - 17] = ret_from_thread (dirección de retorno)
+   - stack[KERNEL_STACK_SIZE - 18] = 0 (ebp falso)
+   - register_esp apunta a stack[KERNEL_STACK_SIZE - 18]
+
+8. Finalizar:
+   - Incrementa thread_count del proceso padre
+   - Añade el thread a readyqueue
+   - Retorna el TID del nuevo thread
+
+
+2.2 sys_thread_exit (sys.c)
+---------------------------
+Prototipo: int sys_thread_exit(void)
+
+Esta función termina el thread actual y libera sus recursos.
+
+Implementación paso a paso:
+
+1. Buscar el thread principal del proceso:
+   - Recorre todos los task_struct buscando uno con el mismo PID
+     y thread_count > 0 (indica que es el thread principal)
+
+2. Determinar si es el último thread:
+   - Si no se encuentra thread principal O
+   - Si el thread actual ES el principal Y thread_count == 0:
+     * Llama a sys_exit() para terminar todo el proceso
+     * No retorna
+
+3. Decrementar contador de threads:
+   - Si existe thread principal y no soy yo, decrementa su thread_count
+
+4. Liberar recursos del thread:
+   - Obtiene la tabla de páginas del thread
+   - Si la página de pila está presente:
+     * Libera el frame físico (free_frame)
+     * Elimina el mapeo (del_ss_pag)
+
+5. Finalizar el thread:
+   - Añade el task_struct a freequeue
+   - Marca PID y TID como -1
+   - Llama a sched_next_rr() para cambiar a otro thread
+   - Nunca retorna
+
+
+2.3 pthread_wrapper (libc.c)
+----------------------------
+Prototipo: int pthread_wrapper(void (*function)(void* arg), void* parameter)
+
+Wrapper que garantiza que ThreadExit siempre se llame al terminar un thread.
+
+Implementación:
+    int pthread_wrapper(void (*function)(void* arg), void* parameter) {
+        function(parameter);    // Ejecuta la función del usuario
+        return ThreadExit();    // SIEMPRE llama a ThreadExit al terminar
+    }
+
+Este wrapper es pasado al kernel por ThreadCreate (user-utils.S) y es la primera
+función que ejecuta un nuevo thread. Garantiza que aunque el usuario no llame
+explícitamente a ThreadExit, este se llamará automáticamente.
+
+================================================================================
+3. TLS (THREAD LOCAL STORAGE)
+================================================================================
+
+3.1 Ubicación del TLS
+---------------------
+El TLS (struct tls) se almacena en el TOPE de la página de pila de cada thread:
+- Dirección: (ESP & 0xFFFFF000) + PAGE_SIZE - sizeof(struct tls)
+- Actualmente sizeof(struct tls) = 4 bytes, por lo que:
+  Dirección = base_página + 0xFFC
+
+3.2 Acceso al errno via TLS (user-utils.S)
+------------------------------------------
+
+Función __get_errno_location:
+    ENTRY(__get_errno_location)
+        movl %esp, %eax
+        andl $0xFFFFF000, %eax   // Obtiene base de la página
+        addl $0xFFC, %eax        // Suma PAGE_SIZE - sizeof(struct tls)
+        ret
+
+Retorna un puntero a tls->errno (primer campo de struct tls) del thread actual.
+
+3.3 Macro errno (include/libc.h)
+--------------------------------
+    extern int* __get_errno_location(void);
+    #define errno (*__get_errno_location())
+
+Permite usar errno como una variable normal, pero cada thread tiene su propia copia.
+
+3.4 Guardado de errno en errores de syscall (user-utils.S)
+----------------------------------------------------------
+Cuando una syscall retorna un error (valor negativo), el código "nok" guarda
+el código de error en el campo errno de struct tls:
+
+    nok:
+        neg %eax                    // Convierte -error a +error
+        pushl %ecx
+        movl %esp, %ecx
+        andl $0xFFFFF000, %ecx      // Base de página
+        addl $0xFFC, %ecx           // Posición del TLS (tope - sizeof(struct tls))
+        movl %eax, (%ecx)           // Guarda en tls->errno (primer campo)
+        popl %ecx
+        mov $-1, %eax               // Retorna -1
+        popl %ebp
+        ret
+
+================================================================================
+4. CRECIMIENTO DINÁMICO DE PILA
+================================================================================
+
+4.1 pagefault_handler (entry.S)
+-------------------------------
+Manejador de excepciones de page fault:
+
+    ENTRY(pagefault_handler)
+        push 0x4(%esp)              // Push error code
+        call pagefault_routine;
+
+4.2 get_cr2 (entry.S)
+---------------------
+Función que lee el registro CR2 (dirección que causó el page fault):
+
+    ENTRY(get_cr2)
+        movl %cr2, %eax
+        ret
+
+4.3 pagefault_routine (interrupt.c)
+-----------------------------------
+Rutina que maneja los page faults y permite el crecimiento de pila:
+
+    #define STACK_LIMIT_PAGE (PAG_LOG_INIT_DATA)
+
+    void pagefault_routine() {
+        unsigned long fault_addr = get_cr2();
+        unsigned int fault_page = fault_addr >> 12;
+        
+        int stack_top_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
+        
+        // Verificar si el fault está en zona de crecimiento de pila
+        if (fault_page >= STACK_LIMIT_PAGE && fault_page < stack_top_page) {
+            page_table_entry *PT = get_PT(current());
+            
+            if (PT[fault_page].bits.present == 0) {
+                int new_frame = alloc_frame();
+                if (new_frame != -1) {
+                    set_ss_pag(PT, fault_page, new_frame);
+                    return;  // Page fault resuelto, continuar ejecución
+                }
+            }
+        }
+        
+        // Page fault no recuperable
+        printk("Page Fault Exception\n");
+        while(1);
+    }
+
+Funcionamiento:
+1. Lee la dirección que causó el fault (CR2)
+2. Calcula la página lógica correspondiente
+3. Verifica si está en la zona válida de crecimiento:
+   - Entre PAG_LOG_INIT_DATA y PAG_LOG_INIT_DATA + NUM_PAG_DATA
+4. Si la página no está presente:
+   - Aloca un nuevo frame
+   - Mapea la página
+   - Retorna para continuar la ejecución
+5. Si no es recuperable: imprime mensaje y se queda en bucle infinito
+
+4.4 Registro del handler (interrupt.c)
+--------------------------------------
+En setIdt() se registra el handler para la interrupción 14 (Page Fault):
+
+    setInterruptHandler(14, pagefault_handler, 0);
+
+================================================================================
+5. MODIFICACIONES A FORK
+================================================================================
+
+El fork crea un proceso con solo el thread actual. El campo thread_count se
+inicializa a 0 en el proceso hijo:
+
+    uchild->task.thread_count = 0;  // Nuevo proceso empieza con 0 threads adicionales
+
+Esto garantiza que el proceso hijo comienza como un proceso con un solo thread.
+
+================================================================================
+6. WRAPPER DE USUARIO (user-utils.S)
+================================================================================
+
+6.1 ThreadCreate
+----------------
+    ENTRY(ThreadCreate)
+        pushl %ebp
+        movl %esp, %ebp
+        pushl %ebx
+        movl $32, %eax              // Número de syscall
+        movl 0x8(%ebp), %ebx        // function
+        movl 0xC(%ebp), %ecx        // parameter
+        movl $pthread_wrapper, %edx // Pasa pthread_wrapper al kernel
+        call syscall_sysenter
+        popl %ebx
+        test %eax, %eax
+        js nok                       // Si error, guarda errno
+        popl %ebp
+        ret
+
+Nota: El wrapper pthread_wrapper se pasa como tercer parámetro al kernel.
+Esto permite que el kernel configure el thread para ejecutar el wrapper,
+que a su vez ejecutará la función del usuario y llamará a ThreadExit.
+
+6.2 ThreadExit
+--------------
+    ENTRY(ThreadExit)
+        pushl %ebp
+        movl %esp, %ebp
+        movl $33, %eax              // Número de syscall
+        call syscall_sysenter
+        test %eax, %eax
+        js nok                       // Si error, guarda errno
+        popl %ebp
+        ret
+
+================================================================================
+7. PUNTO DE ENTRADA PARA NUEVOS THREADS (entry.S)
+================================================================================
+
+    ENTRY(ret_from_thread)
+        RESTORE_ALL
+        iret
+
+Cuando un nuevo thread es schedulado por primera vez:
+1. switch_stack restaura ebp y hace ret a ret_from_thread
+2. ret_from_thread ejecuta RESTORE_ALL (restaura registros del CTX_SW)
+3. iret restaura el contexto de hardware (CS, EIP, EFLAGS, SS, ESP)
+4. El thread comienza a ejecutar en pthread_wrapper con su pila de usuario
+
+================================================================================
+8. LAYOUT DE MEMORIA DE UN THREAD
+================================================================================
+
+Página de pila del thread (4096 bytes = 0x1000):
+
+    +------------------------+ <- Tope de página (base + 0x1000)
+    | struct tls {           |
+    |   int errno;           | <- offset -sizeof(struct tls) = -4 (0xFFC)
+    | }                      |
+    +------------------------+
+    | parameter (4 bytes)    | <- offset -sizeof(tls)-4 (argumento para pthread_wrapper)
+    +------------------------+
+    | function (4 bytes)     | <- offset -sizeof(tls)-8 (argumento para pthread_wrapper)
+    +------------------------+
+    | ret addr = 0 (4 bytes) | <- offset -sizeof(tls)-12 (ESP inicial apunta aquí)
+    +------------------------+
+    |                        |
+    |    Espacio de pila     | <- Crece hacia abajo
+    |    (crece hacia abajo) |
+    |                        |
+    +------------------------+ <- Base de página
+
+ESP inicial = base_página + PAGE_SIZE - sizeof(struct tls) - 12
+
+Nota: Si en el futuro se añaden más campos a struct tls, el ESP inicial
+se ajustará automáticamente gracias al uso de sizeof(struct tls).
+
+================================================================================
+9. INICIALIZACIÓN
+================================================================================
+
+En sched.c, tanto init_idle() como init_task1() inicializan thread_count a 0:
+
+    c->thread_count = 0;
+
+Esto asegura que los procesos iniciales comienzan sin threads hijos.
+
+================================================================================
+10. TESTS IMPLEMENTADOS (user.c)
+================================================================================
+
+TEST 1: Crear y destruir thread
+- Crea un thread simple que modifica una variable compartida
+- Verifica que el thread se ejecuta y termina correctamente
+
+TEST 2: Memoria compartida
+- Verifica que los threads comparten el espacio de memoria del proceso
+- Un thread incrementa un contador 100 veces
+
+TEST 3: TLS errno
+- Verifica que cada thread tiene su propio errno
+- Un thread modifica errno y verifica que se guardó correctamente
+
+TEST 4: Paso de parámetros
+- Verifica que los parámetros se pasan correctamente al thread
+- El thread recibe un puntero y modifica el valor apuntado
+
+TEST 5: Crecimiento de pila
+- Crea un thread que usa 2KB de pila (más de una página)
+- Verifica que el page fault handler asigna nuevas páginas
+
+TEST 6: ThreadExit termina proceso si único thread
+- Usa fork para crear un proceso hijo
+- El hijo crea un thread
+- Verifica que todo funciona sin crash
+
+================================================================================
