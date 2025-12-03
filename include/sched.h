@@ -27,6 +27,10 @@ struct task_struct {
   struct stats p_stats;		/* Process stats */
 };
 
+struct tls {
+  int errno;
+};
+
 union task_union {
   struct task_struct task;
   unsigned long stack[KERNEL_STACK_SIZE];    /* pila de sistema, per procés */

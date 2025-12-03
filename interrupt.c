@@ -8,6 +8,8 @@
 #include <io.h>
 
 #include <sched.h>
+//#include <mm.h>
+//#include <mm_address.h>
 
 #include <zeos_interrupt.h>
 
@@ -17,11 +19,11 @@ Register    idtR;
 char char_map[] =
 {
   '\0','\0','1','2','3','4','5','6',
-  '7','8','9','0','\'','¡','\0','\0',
+  '7','8','9','0','\'','ï¿½','\0','\0',
   'q','w','e','r','t','y','u','i',
   'o','p','`','+','\0','\0','a','s',
-  'd','f','g','h','j','k','l','ñ',
-  '\0','º','\0','ç','z','x','c','v',
+  'd','f','g','h','j','k','l','ï¿½',
+  '\0','ï¿½','\0','ï¿½','z','x','c','v',
   'b','n','m',',','.','-','\0','*',
   '\0','\0','\0','\0','\0','\0','\0','\0',
   '\0','\0','\0','\0','\0','\0','\0','7',
@@ -47,7 +49,41 @@ void keyboard_routine()
   
   if (c&0x80) printc_xy(0, 0, char_map[c&0x7f]);
 }
+/*
 
+unsigned long get_cr2() {
+  unsigned long cr2;
+    __asm__ __volatile__("movl %%cr2, %0" : "=r"(cr2));
+    return cr2;
+}
+
+#define STACK_LIMIT_PAGE (PAG_LOG_INIT_DATA)
+
+void pagefault_routine() {
+    unsigned long fault_addr = get_cr2();
+    unsigned int fault_page = fault_addr >> 12;
+    
+    int stack_top_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
+    
+    // Verificar si el fault estÃ¡ en zona de crecimiento de pila
+    if (fault_page >= STACK_LIMIT_PAGE && fault_page < stack_top_page) {
+        page_table_entry *PT = get_PT(current());
+        
+        if (PT[fault_page].bits.present == 0) {
+            int new_frame = alloc_frame();
+            if (new_frame != -1) {
+                set_ss_pag(PT, fault_page, new_frame);
+                return;
+            }
+        }
+    }
+    
+    // Page fault no recuperable - mismo comportamiento que el original
+    printk("Page Fault Exception\n");
+    while(1);
+}
+
+*/
 void setInterruptHandler(int vector, void (*handler)(), int maxAccessibleFromPL)
 {
   /***********************************************************************/
@@ -95,6 +131,7 @@ void setTrapHandler(int vector, void (*handler)(), int maxAccessibleFromPL)
 void clock_handler();
 void keyboard_handler();
 void system_call_handler();
+void pagefault_handler();
 
 void setMSR(unsigned long msr_number, unsigned long high, unsigned long low);
 
@@ -116,6 +153,7 @@ void setIdt()
   /* ADD INITIALIZATION CODE FOR INTERRUPT VECTOR */
   setInterruptHandler(32, clock_handler, 0);
   setInterruptHandler(33, keyboard_handler, 0);
+  //setInterruptHandler(14, pagefault_handler, 0);
 
   setSysenter();
 

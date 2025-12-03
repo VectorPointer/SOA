@@ -271,19 +271,19 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     page_table_entry *current_PT = get_PT(current());
     set_ss_pag(current_PT, thread_stack_page + 1, user_frame);
     
-    int *user_stack_base = (int*)((thread_stack_page + 1) << 12);
-    user_stack_base[0] = 0;  // TLS: errno = 0
+   // Configurar el TLS  + el paso de parametros 
+    int *page_top = (int*)(((thread_stack_page + 1) << 12) + PAGE_SIZE);
     
-    // Argumentos en tope de pila
-    int *user_stack_top = user_stack_base + 1024;
-    user_stack_top[-1] = (int)parameter;
-    user_stack_top[-2] = (int)function;
-    user_stack_top[-3] = 0;
+    page_top[-1] = 0;                  // TLS: errno = 0 (en el tope)
+    page_top[-2] = (int)parameter;     // arg2 para pthread_wrapper
+    page_top[-3] = (int)function;      // arg1 para pthread_wrapper
+    page_top[-4] = 0;                  // return address (fake)
     
     del_ss_pag(current_PT, thread_stack_page + 1);
     set_cr3(get_DIR(current()));
 
-    unsigned long user_esp = (thread_stack_page << 12) + PAGE_SIZE - 12;
+    // ESP apunta a ret addr (tope - 16)
+    unsigned long user_esp = (thread_stack_page << 12) + PAGE_SIZE - 16;
     
     // CTX_HW para iret
     uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;

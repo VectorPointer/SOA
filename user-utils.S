@@ -36,6 +36,7 @@ nok:
 	pushl %ecx
 	movl %esp, %ecx
 	andl $0xFFFFF000, %ecx
+	addl $0xFFC, %ecx       // TLS está en tope - 4
 	movl %eax, (%ecx)
 	popl %ecx
 	mov $-1, %eax
@@ -135,4 +136,5 @@ ENTRY(ThreadExit)
 ENTRY(__get_errno_location)
     movl %esp, %eax
     andl $0xFFFFF000, %eax
+    addl $0xFFC, %eax       // PAGE_SIZE - 4 = tope de página - 4
     ret

@@ -122,3 +122,7 @@ sysenter_fin:
 ENTRY(ret_from_thread)
 	RESTORE_ALL
 	iret
+
+ENTRY(pagefault_handler)
+    push 0x4(%esp)
+    //call pagefault_routine;
