@@ -94,6 +94,40 @@ void test4_parameters() {
     else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
+// TEST 5: Crecimiento de pila (page fault handler)
+void test5_thread_func(void* a) {
+    // Usar mucha pila para forzar crecimiento (page fault)
+    char big_array[2048];  // 2KB en la pila
+    int i;
+    for (i = 0; i < 2048; i++) big_array[i] = (char)i;
+    
+    // Verificar que los datos están bien
+    int sum = 0;
+    for (i = 0; i < 2048; i++) sum += big_array[i];
+    
+    test4_value = sum;  // Reusar variable
+    thread_finished = 1;
+}
+
+void test5_stack_growth() {
+    char msg[] = "TEST 5: Crecimiento de pila... ";
+    write(1, msg, strlen(msg));
+    
+    thread_finished = 0;
+    test4_value = 0;
+    int tid = ThreadCreate(test5_thread_func, (void*)0);
+    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
+    
+    int i;
+    for (i = 0; i < 2000 && !thread_finished; i++) yield();
+    
+    if (thread_finished) { 
+        char ok[] = "OK (pila crecio sin crash)\n"; 
+        write(1, ok, strlen(ok)); 
+    }
+    else { char f[] = "FAIL (timeout)\n"; write(1, f, strlen(f)); }
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -104,6 +138,7 @@ int __attribute__ ((__section__(".text.main")))
     test2_shared_memory();
     test3_tls_errno();
     test4_parameters();
+    test5_stack_growth();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

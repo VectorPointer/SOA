@@ -8,22 +8,22 @@
 #include <io.h>
 
 #include <sched.h>
-//#include <mm.h>
-//#include <mm_address.h>
+#include <mm.h>
 
 #include <zeos_interrupt.h>
 
 Gate idt[IDT_ENTRIES];
 Register    idtR;
 
+// Habian invalidos y los he quitado para el warning
 char char_map[] =
 {
   '\0','\0','1','2','3','4','5','6',
-  '7','8','9','0','\'','�','\0','\0',
+  '7','8','9','0','\'','\0','\0','\0',
   'q','w','e','r','t','y','u','i',
   'o','p','`','+','\0','\0','a','s',
-  'd','f','g','h','j','k','l','�',
-  '\0','�','\0','�','z','x','c','v',
+  'd','f','g','h','j','k','l','\0',
+  '\0','\0','\0','\0','z','x','c','v',
   'b','n','m',',','.','-','\0','*',
   '\0','\0','\0','\0','\0','\0','\0','\0',
   '\0','\0','\0','\0','\0','\0','\0','7',
@@ -49,18 +49,12 @@ void keyboard_routine()
   
   if (c&0x80) printc_xy(0, 0, char_map[c&0x7f]);
 }
-/*
 
-unsigned long get_cr2() {
-  unsigned long cr2;
-    __asm__ __volatile__("movl %%cr2, %0" : "=r"(cr2));
-    return cr2;
-}
+extern unsigned long get_cr2();
 
 #define STACK_LIMIT_PAGE (PAG_LOG_INIT_DATA)
-
 void pagefault_routine() {
-    unsigned long fault_addr = get_cr2();
+  unsigned long fault_addr = get_cr2();
     unsigned int fault_page = fault_addr >> 12;
     
     int stack_top_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
@@ -83,7 +77,7 @@ void pagefault_routine() {
     while(1);
 }
 
-*/
+
 void setInterruptHandler(int vector, void (*handler)(), int maxAccessibleFromPL)
 {
   /***********************************************************************/
@@ -153,7 +147,7 @@ void setIdt()
   /* ADD INITIALIZATION CODE FOR INTERRUPT VECTOR */
   setInterruptHandler(32, clock_handler, 0);
   setInterruptHandler(33, keyboard_handler, 0);
-  //setInterruptHandler(14, pagefault_handler, 0);
+  setInterruptHandler(14, pagefault_handler, 0);
 
   setSysenter();
 
