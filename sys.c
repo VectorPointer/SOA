@@ -128,6 +128,7 @@ int sys_fork(void)
 
   uchild->task.PID=++global_PID;
   uchild->task.TID=++global_TID;
+  uchild->task.thread_count=0; // Nuevo proceso empieza con 0 threads adicionales
   uchild->task.state=ST_READY;
 
   int register_ebp;		/* frame pointer */
@@ -274,16 +275,21 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
    // Configurar el TLS  + el paso de parametros 
     int *page_top = (int*)(((thread_stack_page + 1) << 12) + PAGE_SIZE);
     
-    page_top[-1] = 0;                  // TLS: errno = 0 (en el tope)
-    page_top[-2] = (int)parameter;     // arg2 para pthread_wrapper
-    page_top[-3] = (int)function;      // arg1 para pthread_wrapper
-    page_top[-4] = 0;                  // return address (fake)
+    // TLS en el tope de la página
+    struct tls *tls_ptr = (struct tls*)(page_top) - 1;  // Justo antes del tope
+    tls_ptr->errno = 0;
+    
+    // Parámetros para pthread_wrapper (debajo del TLS)
+    int *params = (int*)tls_ptr;
+    params[-1] = (int)parameter;     // arg2 para pthread_wrapper
+    params[-2] = (int)function;      // arg1 para pthread_wrapper
+    params[-3] = 0;                  // return address (fake)
     
     del_ss_pag(current_PT, thread_stack_page + 1);
     set_cr3(get_DIR(current()));
 
-    // ESP apunta a ret addr (tope - 16)
-    unsigned long user_esp = (thread_stack_page << 12) + PAGE_SIZE - 16;
+    // ESP apunta a ret addr (tope - sizeof(tls) - 12)
+    unsigned long user_esp = (thread_stack_page << 12) + PAGE_SIZE - sizeof(struct tls) - 12;
     
     // CTX_HW para iret
     uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;
@@ -313,17 +319,44 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     c->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 18];
 
     c->state = ST_READY;
+    c->thread_count = 0; // Los threads hijos no tienen su propio contador
+    current()->thread_count++; // Incrementar contador del proceso padre
     list_add_tail(&(c->list), &readyqueue);
 
     return c->TID;
 }
 
 int sys_thread_exit(void) {
+    // Buscar el thread principal (el que tiene thread_count > 0)
+    int my_pid = current()->PID;
+    struct task_struct *main_thread = NULL;
+    int i;
+    for (i = 0; i < NR_TASKS; i++) {
+        if (task[i].task.PID == my_pid && task[i].task.thread_count > 0) {
+            main_thread = &task[i].task;
+            break;
+        }
+    }
+    
+    // Si soy el único thread (thread principal sin hijos), terminar proceso
+    if (main_thread == NULL || (main_thread == current() && main_thread->thread_count == 0)) {
+        sys_exit();
+        return 0;
+    }
+    
+    // Decrementar contador si existe thread principal
+    if (main_thread != NULL && main_thread != current()) {
+        main_thread->thread_count--;
+    }
+    
+    // Liberar pila del thread
     page_table_entry *thread_PT = get_PT(current());
     int thread_stack_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
     
-    free_frame(get_frame(thread_PT, thread_stack_page));
-    del_ss_pag(thread_PT, thread_stack_page);
+    if (thread_PT[thread_stack_page].bits.present) {
+        free_frame(get_frame(thread_PT, thread_stack_page));
+        del_ss_pag(thread_PT, thread_stack_page);
+    }
     
     list_add_tail(&(current()->list), &freequeue);
     current()->PID = -1;

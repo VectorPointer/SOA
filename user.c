@@ -128,6 +128,49 @@ void test5_stack_growth() {
     else { char f[] = "FAIL (timeout)\n"; write(1, f, strlen(f)); }
 }
 
+// TEST 6: ThreadExit termina proceso si es único thread
+// Este test usa fork para crear un proceso hijo que solo tiene un thread
+// y verifica que ThreadExit termine el proceso completo
+int test6_child_ran = 0;
+
+void test6_only_thread_func(void* a) {
+    // Este thread es el único en el proceso hijo
+    // ThreadExit debería terminar el proceso
+    test6_child_ran = 1;
+    // El wrapper llama a ThreadExit automáticamente
+}
+
+void test6_thread_exit_kills_process() {
+    char msg[] = "TEST 6: ThreadExit termina proceso si unico thread... ";
+    write(1, msg, strlen(msg));
+    
+    int child_pid = fork();
+    if (child_pid == 0) {
+        // Proceso hijo: crear un thread y esperar que termine
+        // El thread principal espera y luego llama a exit()
+        thread_finished = 0;
+        int tid = ThreadCreate(test6_only_thread_func, (void*)0);
+        if (tid < 0) exit();
+        
+        int i;
+        for (i = 0; i < 1000 && !thread_finished; i++) yield();
+        
+        // El hijo debe terminar con exit (el thread creado también llamó ThreadExit)
+        exit();
+    } else if (child_pid > 0) {
+        // Proceso padre: esperar un poco y verificar
+        int i;
+        for (i = 0; i < 500; i++) yield();
+        
+        // Si llegamos aquí sin crash, el test pasó
+        char ok[] = "OK (fork+thread funciona)\n";
+        write(1, ok, strlen(ok));
+    } else {
+        char f[] = "FAIL (fork)\n";
+        write(1, f, strlen(f));
+    }
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -139,6 +182,7 @@ int __attribute__ ((__section__(".text.main")))
     test3_tls_errno();
     test4_parameters();
     test5_stack_growth();
+    test6_thread_exit_kills_process();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

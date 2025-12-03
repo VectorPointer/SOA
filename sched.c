@@ -164,6 +164,7 @@ void init_idle (void)
 
   c->PID=0;
   c->TID=0;
+  c->thread_count=0;
 
   c->total_quantum=DEFAULT_QUANTUM;
 
@@ -188,6 +189,7 @@ void init_task1(void)
 
   c->PID=1;
   c->TID=1;
+  c->thread_count=0;
 
   c->total_quantum=DEFAULT_QUANTUM;
 
