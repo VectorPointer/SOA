@@ -128,7 +128,6 @@ int sys_fork(void)
 
   uchild->task.PID=++global_PID;
   uchild->task.TID=++global_TID;
-  uchild->task.thread_count=0; // Nuevo proceso empieza con 0 threads adicionales
   uchild->task.state=ST_READY;
 
   int register_ebp;		/* frame pointer */
@@ -321,36 +320,30 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     c->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 7];
 
     c->state = ST_READY;
-    c->thread_count = 0;
-    current()->thread_count++;
     list_add_tail(&(c->list), &readyqueue);
 
     return c->TID;
 }
 
 int sys_thread_exit(void) {
-    // Buscar el thread principal (el que tiene thread_count > 0)
     int my_pid = current()->PID;
-    struct task_struct *main_thread = NULL;
     int i;
+    
+    // Contar cuántos threads del mismo proceso existen (incluyéndome)
+    int thread_count = 0;
     for (i = 0; i < NR_TASKS; i++) {
-        if (task[i].task.PID == my_pid && task[i].task.thread_count > 0) {
-            main_thread = &task[i].task;
-            break;
+        if (task[i].task.PID == my_pid) {
+            thread_count++;
         }
     }
     
-    // Si soy el único thread (thread principal sin hijos), terminar proceso
-    if (main_thread == NULL || (main_thread == current() && main_thread->thread_count == 0)) {
+    // Si soy el único thread del proceso, terminar el proceso completo
+    if (thread_count <= 1) {
         sys_exit();
-        return 0;
+        return 0;  // nunca llega aquí
     }
     
-    // Decrementar contador si existe thread principal
-    if (main_thread != NULL && main_thread != current()) {
-        main_thread->thread_count--;
-    }
-    
+    // Hay más threads, solo terminar este thread
     // Liberar todas las páginas de la pila del thread
     page_table_entry *PT = get_PT(current());
     int stack_base = current()->user_stack_base;

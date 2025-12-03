@@ -246,6 +246,61 @@ void test7_write_from_thread_stack() {
     else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
+// TEST 8: Threads anidados - un thread crea otro thread
+volatile int nested_thread_done = 0;
+volatile int child_thread_value = 0;
+
+void test8_child_thread(void* a) {
+    // Soy el thread hijo (creado por otro thread)
+    child_thread_value = 42;
+    nested_thread_done = 1;
+    // ThreadExit implícito via pthread_wrapper
+}
+
+void test8_parent_thread(void* a) {
+    // Soy un thread que va a crear otro thread
+    int child_tid = ThreadCreate(test8_child_thread, (void*)0);
+    if (child_tid < 0) {
+        test4_value = -1;  // Error al crear thread hijo
+        thread_finished = 1;
+        return;
+    }
+    
+    // Esperar a que el thread hijo termine
+    int i;
+    for (i = 0; i < 1000 && !nested_thread_done; i++) yield();
+    
+    if (nested_thread_done && child_thread_value == 42) {
+        test4_value = 1;  // OK
+    } else {
+        test4_value = 0;  // FAIL
+    }
+    thread_finished = 1;
+    // ThreadExit implícito via pthread_wrapper
+}
+
+void test8_nested_threads() {
+    char msg[] = "TEST 8: Threads anidados (A->B)... ";
+    write(1, msg, strlen(msg));
+    
+    thread_finished = 0;
+    nested_thread_done = 0;
+    test4_value = 0;
+    child_thread_value = 0;
+    
+    int tid = ThreadCreate(test8_parent_thread, (void*)0);
+    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
+    
+    int i;
+    for (i = 0; i < 3000 && !thread_finished; i++) yield();
+    
+    if (thread_finished && test4_value == 1) { 
+        char ok[] = "OK\n"; 
+        write(1, ok, strlen(ok)); 
+    }
+    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -259,6 +314,7 @@ int __attribute__ ((__section__(".text.main")))
     test5_stack_growth();
     test6_multiple_threads();
     test7_write_from_thread_stack();
+    test8_nested_threads();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

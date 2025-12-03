@@ -12,12 +12,11 @@ Storage), el crecimiento dinámico de pila, y las estructuras de datos utilizada
 
 1.1 task_struct (include/sched.h)
 ---------------------------------
-Campos añadidos para soporte de threads:
+Campos para soporte de threads:
 
     struct task_struct {
-        int PID;              // Process ID
+        int PID;              // Process ID (compartido por todos los threads del proceso)
         int TID;              // Thread ID (único para cada thread)
-        int thread_count;     // Número de threads hijos del proceso
         page_table_entry * dir_pages_baseAddr;
         int user_stack_base;  // Página lógica base del slot de pila
         struct list_head list;
@@ -95,7 +94,6 @@ Implementación paso a paso:
    directamente antes de hacer iret. Esto es más eficiente.
 
 7. Finalizar:
-   - Incrementa thread_count del proceso padre
    - Añade el thread a readyqueue
    - Retorna el TID del nuevo thread
 
@@ -105,29 +103,26 @@ Implementación paso a paso:
 Prototipo: int sys_thread_exit(void)
 
 Esta función termina el thread actual y libera sus recursos.
+Todos los threads son iguales - no hay distinción de "thread master".
 
 Implementación paso a paso:
 
-1. Buscar el thread principal del proceso:
-   - Recorre todos los task_struct buscando uno con el mismo PID
-     y thread_count > 0 (indica que es el thread principal)
+1. Contar threads del proceso:
+   - Recorre todos los task_struct contando cuántos tienen el mismo PID
+   - Esto determina dinámicamente cuántos threads quedan
 
 2. Determinar si es el último thread:
-   - Si no se encuentra thread principal O
-   - Si el thread actual ES el principal Y thread_count == 0:
+   - Si thread_count <= 1 (solo quedo yo):
      * Llama a sys_exit() para terminar todo el proceso
      * No retorna
 
-3. Decrementar contador de threads:
-   - Si existe thread principal y no soy yo, decrementa su thread_count
-
-4. Liberar recursos del thread:
+3. Liberar recursos del thread:
    - Obtiene la tabla de páginas del thread
    - Recorre todas las páginas del slot (STACK_SLOT_PAGES):
      * Si la página está presente, libera el frame y elimina el mapeo
    - Marca user_stack_base como -1
 
-5. Finalizar el thread:
+4. Finalizar el thread:
    - Añade el task_struct a freequeue
    - Marca PID y TID como -1
    - Llama a sched_next_rr() para cambiar a otro thread
@@ -255,12 +250,9 @@ En setIdt() se registra el handler para la interrupción 14 (Page Fault):
 5. MODIFICACIONES A FORK
 ================================================================================
 
-El fork crea un proceso con solo el thread actual. El campo thread_count se
-inicializa a 0 en el proceso hijo:
-
-    uchild->task.thread_count = 0;  // Nuevo proceso empieza con 0 threads adicionales
-
-Esto garantiza que el proceso hijo comienza como un proceso con un solo thread.
+El fork crea un nuevo proceso. El proceso hijo hereda el PID del padre pero
+obtiene un nuevo PID y TID propios. El fork NO copia los otros threads del
+proceso padre - solo el thread que llama a fork existe en el proceso hijo.
 
 ================================================================================
 6. WRAPPER DE USUARIO (user-utils.S)
@@ -431,6 +423,11 @@ TEST 7: Write desde pila de thread
 - Un thread hace write() con un buffer en su pila
 - Verifica que access_ok permite acceso a la región de stacks
 
+TEST 8: Threads anidados (A crea B)
+- Un thread crea otro thread
+- Verifica que el conteo dinámico de threads funciona
+- Cualquier thread puede crear más threads
+
 ================================================================================
 11. ESTADO DEL PROYECTO - TODOs
 ================================================================================
@@ -439,6 +436,11 @@ COMPLETADOS:
 ✅ TODO 1: Pila usuario proceso Init
    - init_task1 crea pila de usuario con sistema de slots
    - Variable task1_user_esp exportada para return_gate
+
+✅ TODO 2: Eliminar distinción thread master
+   - Todos los threads son iguales
+   - El conteo de threads se hace dinámicamente recorriendo task[]
+   - Eliminado campo thread_count de task_struct
 
 ✅ TODO 5: ThreadCreate mapeo pilas separadas  
    - Sistema de slots: 8 páginas por thread, hasta 32KB de stack
@@ -450,6 +452,14 @@ COMPLETADOS:
    - No se configura CTX_SW, solo CTX_HW + ebp + ret addr
    - iret_to_user configura segmentos y hace iret
 
+✅ TODO 7: ThreadCreate conteo threads anidados
+   - El conteo es dinámico (recorre task[] buscando mismo PID)
+   - Un thread puede crear otro thread sin problemas
+
+✅ TODO 8: ThreadExit cualquier thread puede ser último
+   - Cualquier thread puede ser el último del proceso
+   - No hay "thread master" - todos son iguales
+
 ✅ TODO 9: ThreadExit pila multi-página
    - sys_thread_exit libera todas las páginas del slot (STACK_SLOT_PAGES)
    - Limpia correctamente mapeos y frames
@@ -459,10 +469,7 @@ COMPLETADOS:
    - write() funciona correctamente desde pilas de threads
 
 PENDIENTES:
-❌ TODO 2: Eliminar distinción thread master
 ❌ TODO 3: sys_fork: copiar pila usuario  
 ❌ TODO 4: sys_exit: eliminar todos threads
-❌ TODO 7: ThreadCreate: conteo threads anidados incorrecto
-❌ TODO 8: ThreadExit: cualquier thread puede ser último
 
 ================================================================================
