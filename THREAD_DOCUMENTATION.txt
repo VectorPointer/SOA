@@ -12,13 +12,14 @@ Storage), el crecimiento dinámico de pila, y las estructuras de datos utilizada
 
 1.1 task_struct (include/sched.h)
 ---------------------------------
-Se añadió el campo thread_count para rastrear el número de threads por proceso y TID para identificar el thread dentro de un proceso:
+Campos añadidos para soporte de threads:
 
     struct task_struct {
         int PID;              // Process ID
         int TID;              // Thread ID (único para cada thread)
         int thread_count;     // Número de threads hijos del proceso
         page_table_entry * dir_pages_baseAddr;
+        int user_stack_base;  // Página lógica base del slot de pila
         struct list_head list;
         int register_esp;
         enum state_t state;
@@ -34,8 +35,9 @@ Estructura para almacenamiento local del thread:
         int errno;
     };
 
-El TLS se almacena en el TOPE de la página de pila del thread (offset -4 desde el final).
-Esta puesto como struct por si se necesita meter mas valores sea mas modular.
+El TLS se almacena en el TOPE FIJO del slot de pila del thread, no de la página
+actual. Cada thread tiene un slot de 8 páginas, y el TLS siempre está en:
+    (user_stack_base + STACK_SLOT_PAGES) * PAGE_SIZE - sizeof(struct tls)
 
 ================================================================================
 2. SYSTEM CALLS
@@ -57,16 +59,20 @@ Implementación paso a paso:
    - Copia el task_union del proceso actual (hereda configuración)
    - Asigna un nuevo TID único (global_TID++)
 
-3. Asignar pila de usuario:
-   - Aloca un frame físico para la pila del thread
-   - La página lógica de la pila es: PAG_LOG_INIT_DATA + NUM_PAG_DATA
-   - Mapea el frame en la tabla de páginas del thread
+3. Calcular slot de pila:
+   - task_idx = posición del task en el array task[]
+   - user_stack_base = STACK_SLOT_BASE(task_idx)
+   - Cada slot tiene STACK_SLOT_PAGES (8) páginas
 
-4. Inicializar contenido de la pila:
-   - Mapea temporalmente el frame en el proceso actual para escribir
-   - Configura el TLS usando struct tls en el tope de la página:
-     * struct tls *tls_ptr = (struct tls*)(page_top) - 1
-     * tls_ptr->errno = 0  (errno inicializado a 0)
+4. Asignar pila de usuario:
+   - Aloca STACK_INITIAL_PAGES (2) frames físicos
+   - Mapea los frames en las páginas del tope del slot
+   - Las páginas van en: user_stack_base + STACK_SLOT_PAGES - 1 - i
+
+5. Inicializar contenido de la pila:
+   - Mapea temporalmente el frame del tope (usando página TOTAL_PAGES-1)
+   - Configura el TLS en el tope del slot:
+     * tls_ptr->errno = 0
    - Configura los parámetros para pthread_wrapper (debajo del TLS):
      * params[-1] = parameter  (arg2 para pthread_wrapper)
      * params[-2] = function   (arg1 para pthread_wrapper)
@@ -118,9 +124,9 @@ Implementación paso a paso:
 
 4. Liberar recursos del thread:
    - Obtiene la tabla de páginas del thread
-   - Si la página de pila está presente:
-     * Libera el frame físico (free_frame)
-     * Elimina el mapeo (del_ss_pag)
+   - Recorre todas las páginas del slot (STACK_SLOT_PAGES):
+     * Si la página está presente, libera el frame y elimina el mapeo
+   - Marca user_stack_base como -1
 
 5. Finalizar el thread:
    - Añade el task_struct a freequeue
@@ -151,10 +157,12 @@ explícitamente a ThreadExit, este se llamará automáticamente.
 
 3.1 Ubicación del TLS
 ---------------------
-El TLS (struct tls) se almacena en el TOPE de la página de pila de cada thread:
-- Dirección: (ESP & 0xFFFFF000) + PAGE_SIZE - sizeof(struct tls)
-- Actualmente sizeof(struct tls) = 4 bytes, por lo que:
-  Dirección = base_página + 0xFFC
+El TLS está en una posición FIJA del slot de pila, no de la página actual.
+Como los slots están alineados a 8 páginas, se calcula:
+
+    slot_base_page = (ESP >> 12) & ~(STACK_SLOT_PAGES - 1)
+    slot_top_addr = (slot_base_page + STACK_SLOT_PAGES) << 12
+    tls_addr = slot_top_addr - sizeof(struct tls)  // = slot_top_addr - 4
 
 3.2 Acceso al errno via TLS (user-utils.S)
 ------------------------------------------
@@ -162,11 +170,14 @@ El TLS (struct tls) se almacena en el TOPE de la página de pila de cada thread:
 Función __get_errno_location:
     ENTRY(__get_errno_location)
         movl %esp, %eax
-        andl $0xFFFFF000, %eax   // Obtiene base de la página
-        addl $0xFFC, %eax        // Suma PAGE_SIZE - sizeof(struct tls)
+        shrl $12, %eax          // eax = página actual
+        andl $0xFFFFFFF8, %eax  // alinear a 8 (slot_base_page)
+        addl $8, %eax           // slot_base + STACK_SLOT_PAGES
+        shll $12, %eax          // slot_top_addr
+        subl $4, %eax           // tls_addr
         ret
 
-Retorna un puntero a tls->errno (primer campo de struct tls) del thread actual.
+Retorna un puntero a tls->errno del thread actual.
 
 3.3 Macro errno (include/libc.h)
 --------------------------------
@@ -177,20 +188,8 @@ Permite usar errno como una variable normal, pero cada thread tiene su propia co
 
 3.4 Guardado de errno en errores de syscall (user-utils.S)
 ----------------------------------------------------------
-Cuando una syscall retorna un error (valor negativo), el código "nok" guarda
-el código de error en el campo errno de struct tls:
-
-    nok:
-        neg %eax                    // Convierte -error a +error
-        pushl %ecx
-        movl %esp, %ecx
-        andl $0xFFFFF000, %ecx      // Base de página
-        addl $0xFFC, %ecx           // Posición del TLS (tope - sizeof(struct tls))
-        movl %eax, (%ecx)           // Guarda en tls->errno (primer campo)
-        popl %ecx
-        mov $-1, %eax               // Retorna -1
-        popl %ebp
-        ret
+El código "nok" usa el mismo cálculo que __get_errno_location para guardar
+el código de error en el TLS del thread actual.
 
 ================================================================================
 4. CRECIMIENTO DINÁMICO DE PILA
@@ -214,44 +213,38 @@ Función que lee el registro CR2 (dirección que causó el page fault):
 
 4.3 pagefault_routine (interrupt.c)
 -----------------------------------
-Rutina que maneja los page faults y permite el crecimiento de pila:
-
-    #define STACK_LIMIT_PAGE (PAG_LOG_INIT_DATA)
+Rutina que maneja los page faults y permite el crecimiento de pila de threads:
 
     void pagefault_routine() {
         unsigned long fault_addr = get_cr2();
         unsigned int fault_page = fault_addr >> 12;
+        page_table_entry *PT = get_PT(current());
         
-        int stack_top_page = PAG_LOG_INIT_DATA + NUM_PAG_DATA;
-        
-        // Verificar si el fault está en zona de crecimiento de pila
-        if (fault_page >= STACK_LIMIT_PAGE && fault_page < stack_top_page) {
-            page_table_entry *PT = get_PT(current());
-            
-            if (PT[fault_page].bits.present == 0) {
-                int new_frame = alloc_frame();
-                if (new_frame != -1) {
-                    set_ss_pag(PT, fault_page, new_frame);
-                    return;  // Page fault resuelto, continuar ejecución
+        // Verificar si el fault está en el slot de pila del thread actual
+        int stack_base = current()->user_stack_base;
+        if (stack_base >= 0) {
+            int stack_top = stack_base + STACK_SLOT_PAGES;
+            if (fault_page >= stack_base && fault_page < stack_top) {
+                if (PT[fault_page].bits.present == 0) {
+                    int new_frame = alloc_frame();
+                    if (new_frame != -1) {
+                        set_ss_pag(PT, fault_page, new_frame);
+                        return;  // Page fault resuelto
+                    }
                 }
             }
         }
         
         // Page fault no recuperable
-        printk("Page Fault Exception\n");
+        printk("Page Fault Exception at address 0x...");
         while(1);
     }
 
 Funcionamiento:
 1. Lee la dirección que causó el fault (CR2)
-2. Calcula la página lógica correspondiente
-3. Verifica si está en la zona válida de crecimiento:
-   - Entre PAG_LOG_INIT_DATA y PAG_LOG_INIT_DATA + NUM_PAG_DATA
-4. Si la página no está presente:
-   - Aloca un nuevo frame
-   - Mapea la página
-   - Retorna para continuar la ejecución
-5. Si no es recuperable: imprime mensaje y se queda en bucle infinito
+2. Verifica si está en el slot del thread actual (user_stack_base)
+3. Si la página no está presente, aloca un nuevo frame y la mapea
+4. Si no es recuperable, imprime mensaje y se queda en bucle infinito
 
 4.4 Registro del handler (interrupt.c)
 --------------------------------------
@@ -322,42 +315,77 @@ Cuando un nuevo thread es schedulado por primera vez:
 4. El thread comienza a ejecutar en pthread_wrapper con su pila de usuario
 
 ================================================================================
-8. LAYOUT DE MEMORIA DE UN THREAD
+8. LAYOUT DE MEMORIA - SLOTS DE PILA
 ================================================================================
 
-Página de pila del thread (4096 bytes = 0x1000):
+8.1 Constantes (mm_address.h)
+-----------------------------
+    STACK_SLOT_PAGES    = 8    // Páginas por slot (32KB max)
+    STACK_INITIAL_PAGES = 2    // Páginas iniciales (8KB)
+    STACK_SLOT_TOP      = 0x400  // Página 1024 (4MB)
+    STACK_SLOT_BASE(n)  = STACK_SLOT_TOP - (n+1)*STACK_SLOT_PAGES
 
-    +------------------------+ <- Tope de página (base + 0x1000)
+8.2 Distribución de slots
+-------------------------
+    Slot 0 (task[0]): páginas 0x3F8 - 0x3FF
+    Slot 1 (task[1]): páginas 0x3F0 - 0x3F7
+    Slot 2 (task[2]): páginas 0x3E8 - 0x3EF
+    ...
+
+8.3 Layout de un slot (8 páginas = 32KB)
+-----------------------------------------
+    +------------------------+ <- Tope del slot (base + 8 páginas)
     | struct tls {           |
-    |   int errno;           | <- offset -sizeof(struct tls) = -4 (0xFFC)
+    |   int errno;           | <- offset -4 desde tope
     | }                      |
     +------------------------+
-    | parameter (4 bytes)    | <- offset -sizeof(tls)-4 (argumento para pthread_wrapper)
+    | parameter (4 bytes)    | <- argumento para pthread_wrapper
     +------------------------+
-    | function (4 bytes)     | <- offset -sizeof(tls)-8 (argumento para pthread_wrapper)
+    | function (4 bytes)     | <- argumento para pthread_wrapper  
     +------------------------+
-    | ret addr = 0 (4 bytes) | <- offset -sizeof(tls)-12 (ESP inicial apunta aquí)
+    | ret addr = 0 (4 bytes) | <- ESP inicial apunta aquí
     +------------------------+
     |                        |
     |    Espacio de pila     | <- Crece hacia abajo
-    |    (crece hacia abajo) |
+    |    (2 páginas inicial) | <- Se expande con page faults
     |                        |
-    +------------------------+ <- Base de página
+    +------------------------+
+    |    Gap para crecer     | <- 6 páginas disponibles
+    +------------------------+ <- Base del slot
 
-ESP inicial = base_página + PAGE_SIZE - sizeof(struct tls) - 12
+ESP inicial = tope_slot - sizeof(struct tls) - 12
 
-Nota: Si en el futuro se añaden más campos a struct tls, el ESP inicial
-se ajustará automáticamente gracias al uso de sizeof(struct tls).
+8.4 access_ok (utils.c)
+-----------------------
+Actualizado para permitir acceso a la región de slots de pila:
+- Región de código/datos: USER_FIRST_PAGE a USER_FIRST_PAGE+NUM_PAG_CODE+NUM_PAG_DATA
+- Región de stacks: STACK_SLOT_BASE(NR_TASKS-1) a STACK_SLOT_TOP
 
 ================================================================================
 9. INICIALIZACIÓN
 ================================================================================
 
-En sched.c, tanto init_idle() como init_task1() inicializan thread_count a 0:
+9.1 init_freequeue (sched.c)
+----------------------------
+Inicializa user_stack_base a -1 para todos los tasks:
 
-    c->thread_count = 0;
+    task[i].task.user_stack_base = -1;
 
-Esto asegura que los procesos iniciales comienzan sin threads hijos.
+9.2 init_task1 (sched.c)
+------------------------
+Crea la pila de usuario para el proceso inicial:
+- Calcula el slot basado en el índice en task[]
+- Asigna STACK_INITIAL_PAGES frames
+- Inicializa el TLS
+- Exporta task1_user_esp para que system.c lo use en return_gate
+
+9.3 Variable task1_user_esp
+---------------------------
+Variable global que contiene el ESP inicial de task1:
+
+    unsigned long task1_user_esp;
+    
+Usada por system.c para saltar a modo usuario con el ESP correcto.
 
 ================================================================================
 10. TESTS IMPLEMENTADOS (user.c)
@@ -371,21 +399,54 @@ TEST 2: Memoria compartida
 - Verifica que los threads comparten el espacio de memoria del proceso
 - Un thread incrementa un contador 100 veces
 
-TEST 3: TLS errno
+TEST 3: TLS errno independiente
 - Verifica que cada thread tiene su propio errno
-- Un thread modifica errno y verifica que se guardó correctamente
+- Thread pone errno=42, main tiene errno=99, verifican que no se pisan
 
 TEST 4: Paso de parámetros
 - Verifica que los parámetros se pasan correctamente al thread
-- El thread recibe un puntero y modifica el valor apuntado
+- El thread recibe un puntero y modifica el valor apuntado (21*2=42)
 
-TEST 5: Crecimiento de pila
-- Crea un thread que usa 2KB de pila (más de una página)
-- Verifica que el page fault handler asigna nuevas páginas
+TEST 5: Crecimiento de pila + errno
+- Crea un thread que usa 4KB de pila (fuerza crecimiento)
+- Verifica que errno sigue funcionando tras crecer la pila
 
-TEST 6: ThreadExit termina proceso si único thread
-- Usa fork para crear un proceso hijo
-- El hijo crea un thread
-- Verifica que todo funciona sin crash
+TEST 6: Múltiples threads simultáneos
+- Crea 2 threads que escriben patrones diferentes en sus pilas
+- Verifica que las pilas son independientes (no se machacan)
+
+TEST 7: Write desde pila de thread
+- Un thread hace write() con un buffer en su pila
+- Verifica que access_ok permite acceso a la región de stacks
+
+================================================================================
+11. ESTADO DEL PROYECTO - TODOs
+================================================================================
+
+COMPLETADOS:
+✅ TODO 1: Pila usuario proceso Init
+   - init_task1 crea pila de usuario con sistema de slots
+   - Variable task1_user_esp exportada para return_gate
+
+✅ TODO 5: ThreadCreate mapeo pilas separadas  
+   - Sistema de slots: 8 páginas por thread, hasta 32KB de stack
+   - TLS en posición fija al tope del slot
+   - Cálculo de slot basado en índice del task
+
+✅ TODO 9: ThreadExit pila multi-página
+   - sys_thread_exit libera todas las páginas del slot (STACK_SLOT_PAGES)
+   - Limpia correctamente mapeos y frames
+
+✅ TODO 10: Validar write con pila thread
+   - access_ok actualizado para permitir región de stacks
+   - write() funciona correctamente desde pilas de threads
+
+PENDIENTES:
+❌ TODO 2: Eliminar distinción thread master
+❌ TODO 3: sys_fork: copiar pila usuario  
+❌ TODO 4: sys_exit: eliminar todos threads
+❌ TODO 6: ThreadCreate: sin contexto SW (threads vuelven directo a usuario)
+❌ TODO 7: ThreadCreate: conteo threads anidados incorrecto
+❌ TODO 8: ThreadExit: cualquier thread puede ser último
 
 ================================================================================

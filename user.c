@@ -7,6 +7,14 @@ int thread_finished = 0;
 int test4_value = 0;
 int thread_errno_value = 0;
 
+/* Variables para tests de pilas separadas */
+int thread1_done = 0;
+int thread2_done = 0;
+int thread1_stack_ok = 0;
+int thread2_stack_ok = 0;
+int main_errno_before = 0;
+int main_errno_after = 0;
+
 // TEST 1: Crear y destruir thread
 void test1_thread_func(void* a) { thread_finished = 1; }
 
@@ -48,7 +56,7 @@ void test2_shared_memory() {
     else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
-// TEST 3: TLS errno independiente
+// TEST 3: TLS errno independiente - verifica que threads tienen errno separado
 void test3_thread_func(void* a) {
     errno = 42;
     thread_errno_value = errno;
@@ -56,18 +64,26 @@ void test3_thread_func(void* a) {
 }
 
 void test3_tls_errno() {
-    char msg[] = "TEST 3: TLS errno... ";
+    char msg[] = "TEST 3: TLS errno independiente... ";
     write(1, msg, strlen(msg));
+    
+    errno = 99;  // Valor en thread principal
+    main_errno_before = errno;
     
     thread_finished = 0;
     thread_errno_value = 0;
     int tid = ThreadCreate(test3_thread_func, (void*)0);
-    if (tid < 0) { char f[] = "FAIL\n"; write(1, f, strlen(f)); return; }
+    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
     
     int i;
     for (i = 0; i < 1000 && !thread_finished; i++) yield();
     
-    if (thread_errno_value == 42) { char ok[] = "OK (errno=42)\n"; write(1, ok, strlen(ok)); }
+    main_errno_after = errno;  // Debería seguir siendo 99
+    
+    if (thread_errno_value == 42 && main_errno_after == 99) { 
+        char ok[] = "OK (thread=42, main=99)\n"; 
+        write(1, ok, strlen(ok)); 
+    }
     else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
@@ -94,23 +110,29 @@ void test4_parameters() {
     else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
-// TEST 5: Crecimiento de pila (page fault handler)
+// TEST 5: Crecimiento de pila + errno sigue funcionando
 void test5_thread_func(void* a) {
     // Usar mucha pila para forzar crecimiento (page fault)
-    char big_array[2048];  // 2KB en la pila
+    volatile char big_array[4096];  // 4KB en la pila - fuerza crecimiento
     int i;
-    for (i = 0; i < 2048; i++) big_array[i] = (char)i;
+    for (i = 0; i < 4096; i++) big_array[i] = (char)i;
     
-    // Verificar que los datos están bien
+    // Verificar que big_array tiene los valores correctos (evita optimización)
     int sum = 0;
-    for (i = 0; i < 2048; i++) sum += big_array[i];
+    for (i = 0; i < 4096; i++) sum += big_array[i];
     
-    test4_value = sum;  // Reusar variable
+    // Verificar que errno sigue funcionando tras crecer la pila
+    errno = 123;
+    if (errno == 123 && sum != 0) {
+        test4_value = 1;  // OK
+    } else {
+        test4_value = 0;  // FAIL
+    }
     thread_finished = 1;
 }
 
 void test5_stack_growth() {
-    char msg[] = "TEST 5: Crecimiento de pila... ";
+    char msg[] = "TEST 5: Crecimiento pila + errno... ";
     write(1, msg, strlen(msg));
     
     thread_finished = 0;
@@ -121,60 +143,113 @@ void test5_stack_growth() {
     int i;
     for (i = 0; i < 2000 && !thread_finished; i++) yield();
     
-    if (thread_finished) { 
-        char ok[] = "OK (pila crecio sin crash)\n"; 
+    if (thread_finished && test4_value == 1) { 
+        char ok[] = "OK\n"; 
         write(1, ok, strlen(ok)); 
     }
-    else { char f[] = "FAIL (timeout)\n"; write(1, f, strlen(f)); }
+    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
-// TEST 6: ThreadExit termina proceso si es único thread
-// Este test usa fork para crear un proceso hijo que solo tiene un thread
-// y verifica que ThreadExit termine el proceso completo
-int test6_child_ran = 0;
-
-void test6_only_thread_func(void* a) {
-    // Este thread es el único en el proceso hijo
-    // ThreadExit debería terminar el proceso
-    test6_child_ran = 1;
-    // El wrapper llama a ThreadExit automáticamente
+// TEST 6: Múltiples threads simultáneos con pilas separadas
+void test6_thread1_func(void* a) {
+    char local_array[512];
+    int i;
+    // Llenar con patrón específico
+    for (i = 0; i < 512; i++) local_array[i] = 0xAA;
+    
+    // Esperar un poco
+    for (i = 0; i < 100; i++) yield();
+    
+    // Verificar que nadie machacó nuestra pila
+    int ok = 1;
+    for (i = 0; i < 512; i++) {
+        if (local_array[i] != (char)0xAA) ok = 0;
+    }
+    thread1_stack_ok = ok;
+    thread1_done = 1;
 }
 
-void test6_thread_exit_kills_process() {
-    char msg[] = "TEST 6: ThreadExit termina proceso si unico thread... ";
+void test6_thread2_func(void* a) {
+    char local_array[512];
+    int i;
+    // Llenar con patrón diferente
+    for (i = 0; i < 512; i++) local_array[i] = 0x55;
+    
+    // Esperar un poco
+    for (i = 0; i < 100; i++) yield();
+    
+    // Verificar que nadie machacó nuestra pila
+    int ok = 1;
+    for (i = 0; i < 512; i++) {
+        if (local_array[i] != (char)0x55) ok = 0;
+    }
+    thread2_stack_ok = ok;
+    thread2_done = 1;
+}
+
+void test6_multiple_threads() {
+    char msg[] = "TEST 6: Pilas separadas (2 threads)... ";
     write(1, msg, strlen(msg));
     
-    int child_pid = fork();
-    if (child_pid == 0) {
-        // Proceso hijo: crear un thread y esperar que termine
-        // El thread principal espera y luego llama a exit()
-        thread_finished = 0;
-        int tid = ThreadCreate(test6_only_thread_func, (void*)0);
-        if (tid < 0) exit();
-        
-        int i;
-        for (i = 0; i < 1000 && !thread_finished; i++) yield();
-        
-        // El hijo debe terminar con exit (el thread creado también llamó ThreadExit)
-        exit();
-    } else if (child_pid > 0) {
-        // Proceso padre: esperar un poco y verificar
-        int i;
-        for (i = 0; i < 500; i++) yield();
-        
-        // Si llegamos aquí sin crash, el test pasó
-        char ok[] = "OK (fork+thread funciona)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL (fork)\n";
-        write(1, f, strlen(f));
+    thread1_done = 0;
+    thread2_done = 0;
+    thread1_stack_ok = 0;
+    thread2_stack_ok = 0;
+    
+    int tid1 = ThreadCreate(test6_thread1_func, (void*)0);
+    int tid2 = ThreadCreate(test6_thread2_func, (void*)0);
+    
+    if (tid1 < 0 || tid2 < 0) { 
+        char f[] = "FAIL (create)\n"; 
+        write(1, f, strlen(f)); 
+        return; 
     }
+    
+    int i;
+    for (i = 0; i < 2000 && (!thread1_done || !thread2_done); i++) yield();
+    
+    if (thread1_done && thread2_done && thread1_stack_ok && thread2_stack_ok) { 
+        char ok[] = "OK\n"; 
+        write(1, ok, strlen(ok)); 
+    }
+    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
+}
+
+// TEST 7: Write desde pila de thread (verifica acceso kernel a pila de thread)
+void test7_thread_func(void* a) {
+    char local_msg[] = "hola";  // String en pila del thread
+    int ret = write(1, local_msg, 4);  // write debe poder acceder a esta memoria
+    if (ret == 4) {
+        test4_value = 1;
+    } else {
+        test4_value = 0;
+    }
+    thread_finished = 1;
+}
+
+void test7_write_from_thread_stack() {
+    char msg[] = "TEST 7: Write desde pila thread... ";
+    write(1, msg, strlen(msg));
+    
+    thread_finished = 0;
+    test4_value = 0;
+    int tid = ThreadCreate(test7_thread_func, (void*)0);
+    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
+    
+    int i;
+    for (i = 0; i < 1000 && !thread_finished; i++) yield();
+    
+    if (thread_finished && test4_value == 1) { 
+        char ok[] = " OK\n";  // Espacio porque "hola" ya se imprimió
+        write(1, ok, strlen(ok)); 
+    }
+    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
-    char header[] = "\n=== Tests de Threads ===\n\n";
+    char header[] = "\n=== Tests de Threads (Pilas Separadas) ===\n\n";
     write(1, header, strlen(header));
     
     test1_create_destroy();
@@ -182,7 +257,8 @@ int __attribute__ ((__section__(".text.main")))
     test3_tls_errno();
     test4_parameters();
     test5_stack_growth();
-    test6_thread_exit_kills_process();
+    test6_multiple_threads();
+    test7_write_from_thread_stack();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

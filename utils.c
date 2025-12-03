@@ -2,6 +2,7 @@
 #include <types.h>
 
 #include <mm_address.h>
+#include <sched.h>
 
 void copy_data(void *start, void *dest, int size)
 {
@@ -70,18 +71,26 @@ int access_ok(int type, const void * addr, unsigned long size)
   addr_fin=((((unsigned long)addr)+size)>>12);
   if (addr_fin < addr_ini) return 0; //This looks like an overflow ... deny access
 
-  switch(type)
-  {
-    case VERIFY_WRITE:
+  /* Check if in user code/data region */
+  if ((addr_ini>=USER_FIRST_PAGE)&&
+      (addr_fin<=(USER_FIRST_PAGE+NUM_PAG_CODE+NUM_PAG_DATA))) {
+    if (type == VERIFY_WRITE) {
       /* Should suppose no support for automodifyable code */
-      if ((addr_ini>=USER_FIRST_PAGE+NUM_PAG_CODE)&&
-          (addr_fin<=USER_FIRST_PAGE+NUM_PAG_CODE+NUM_PAG_DATA))
-	  return 1;
-    default:
-      if ((addr_ini>=USER_FIRST_PAGE)&&
-  	(addr_fin<=(USER_FIRST_PAGE+NUM_PAG_CODE+NUM_PAG_DATA)))
-          return 1;
+      if (addr_ini>=USER_FIRST_PAGE+NUM_PAG_CODE)
+        return 1;
+    } else {
+      return 1;
+    }
   }
+  
+  /* Check if in user stack slots region (for threads) */
+  /* Stack slots are from STACK_SLOT_BASE(NR_TASKS-1) to STACK_SLOT_TOP */
+  unsigned long stack_region_start = STACK_SLOT_BASE(NR_TASKS-1);
+  unsigned long stack_region_end = STACK_SLOT_TOP;
+  if ((addr_ini >= stack_region_start) && (addr_fin <= stack_region_end)) {
+    return 1;
+  }
+  
   return 0;
 }
 

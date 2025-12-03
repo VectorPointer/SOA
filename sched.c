@@ -181,6 +181,8 @@ void init_idle (void)
   idle_task=c;
 }
 
+unsigned long task1_user_esp = 0;
+
 void init_task1(void)
 {
   struct list_head *l = list_first(&freequeue);
@@ -222,10 +224,10 @@ void init_task1(void)
 
   set_cr3(c->dir_pages_baseAddr);
   
-  /* Inicializar TLS después de activar paginación */
+  /* Inicializar TLS y calcular ESP inicial */
   struct tls *tls_ptr = (struct tls*)(((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls));
   tls_ptr->errno = 0;
-  tls_ptr->self = tls_ptr;
+  task1_user_esp = (unsigned long)tls_ptr - 16;
 }
 
 void init_freequeue()

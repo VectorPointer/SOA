@@ -31,7 +31,6 @@ struct task_struct {
 
 struct tls {
   int errno;
-  struct tls *self;  /* Puntero a sí mismo para que el código de usuario pueda encontrar el TLS */
 };
 
 union task_union {
@@ -42,6 +41,7 @@ union task_union {
 extern union task_union protected_tasks[NR_TASKS+2];
 extern union task_union *task; /* Vector de tasques */
 extern struct task_struct *idle_task;
+extern unsigned long task1_user_esp;  /* ESP inicial de task1 en su slot de pila */
 
 
 #define KERNEL_ESP(t)       	(DWord) &(t)->stack[KERNEL_STACK_SIZE]

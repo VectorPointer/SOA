@@ -293,8 +293,6 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     // TLS en el tope del slot
     struct tls *tls_ptr = (struct tls*)(slot_top) - 1;
     tls_ptr->errno = 0;
-    // Calcular dirección real del TLS (en espacio del thread, no temporal)
-    tls_ptr->self = (struct tls*)(((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls));
     
     // Parámetros para pthread_wrapper (debajo del TLS)
     int *params = (int*)tls_ptr;
