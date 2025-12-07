@@ -301,6 +301,52 @@ void test8_nested_threads() {
     else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
+// TEST 9: Fork copia pila de usuario
+void test9_fork_copies_stack() {
+    char msg[] = "TEST 9: Fork copia pila usuario... ";
+    write(1, msg, strlen(msg));
+    
+    // Poner valores en variables locales (en la pila)
+    volatile int stack_var1 = 12345;
+    volatile int stack_var2 = 67890;
+    volatile char stack_array[16];
+    int i;
+    for (i = 0; i < 16; i++) stack_array[i] = (char)(i + 100);
+    
+    int child_pid = fork();
+    
+    if (child_pid < 0) {
+        char f[] = "FAIL (fork error)\n";
+        write(1, f, strlen(f));
+        return;
+    }
+    
+    if (child_pid == 0) {
+        // Proceso hijo - verificar que la pila se copió correctamente
+        int ok = 1;
+        
+        if (stack_var1 != 12345) ok = 0;
+        if (stack_var2 != 67890) ok = 0;
+        for (i = 0; i < 16; i++) {
+            if (stack_array[i] != (char)(i + 100)) ok = 0;
+        }
+        
+        if (ok) {
+            char m[] = "OK (hijo verifico pila)\n";
+            write(1, m, strlen(m));
+        } else {
+            char m[] = "FAIL (pila no copiada)\n";
+            write(1, m, strlen(m));
+        }
+        
+        // Terminar hijo rápido
+        exit();
+    } else {
+        // Proceso padre - pequeña espera y continuar
+        for (i = 0; i < 50; i++) yield();
+    }
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -315,6 +361,7 @@ int __attribute__ ((__section__(".text.main")))
     test6_multiple_threads();
     test7_write_from_thread_stack();
     test8_nested_threads();
+    test9_fork_copies_stack();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

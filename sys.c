@@ -115,15 +115,70 @@ int sys_fork(void)
   {
     set_ss_pag(process_PT, PAG_LOG_INIT_CODE+pag, get_frame(parent_PT, PAG_LOG_INIT_CODE+pag));
   }
-  /* Copy parent's DATA to child. We will use TOTAL_PAGES-1 as a temp logical page to map to */
+
+  /* Copy parent's DATA to child. Use a scratch logical page outside stacks */
+  int temp_page_scratch = TOTAL_PAGES - STACK_SLOT_PAGES*NR_TASKS - 1; /* 1024 - 80 - 1 = 943 */
   for (pag=NUM_PAG_KERNEL+NUM_PAG_CODE; pag<NUM_PAG_KERNEL+NUM_PAG_CODE+NUM_PAG_DATA; pag++)
   {
     /* Map one child page to parent's address space. */
-    set_ss_pag(parent_PT, pag+NUM_PAG_DATA, get_frame(process_PT, pag));
-    copy_data((void*)(pag<<12), (void*)((pag+NUM_PAG_DATA)<<12), PAGE_SIZE);
-    del_ss_pag(parent_PT, pag+NUM_PAG_DATA);
+    set_ss_pag(parent_PT, temp_page_scratch, get_frame(process_PT, pag));
+    copy_data((void*)(pag<<12), (void*)(temp_page_scratch<<12), PAGE_SIZE);
+    del_ss_pag(parent_PT, temp_page_scratch);
+    /* Flush TLB for the temp mapping */
+    set_cr3(get_DIR(current()));
   }
-  /* Deny access to the child's memory space */
+
+  /* Fork: el hijo debe tener la pila en las mismas direcciones lógicas que el padre */
+  int slot_base = current()->user_stack_base;
+  if (slot_base < 0) {
+    /* Padre sin pila de usuario: error inesperado */
+    list_add_tail(lhcurrent, &freequeue);
+    return -EFAULT;
+  }
+
+  uchild->task.user_stack_base = slot_base;
+
+  /* Limpia posibles restos previos en el PT del hijo para el slot de pila */
+  for (pag = 0; pag < STACK_SLOT_PAGES; pag++) {
+    del_ss_pag(process_PT, slot_base + pag);
+  }
+
+  /* Replicate parent's mapped stack pages (top-down inside same slot) */
+  int temp_page = temp_page_scratch;  /* Scratch mapping outside stack slots */
+  int slot_top = slot_base + STACK_SLOT_PAGES;
+
+  for (pag = 0; pag < STACK_SLOT_PAGES; pag++) {
+    int parent_page = slot_top - 1 - pag;
+    int child_page = parent_page; /* Misma VA para el hijo */
+
+    if (parent_PT[parent_page].bits.present == 0)
+      continue; /* Page not present in parent stack slot */
+
+    new_ph_pag = alloc_frame();
+    if (new_ph_pag == -1) {
+      /* Cleanup already allocated stack pages */
+      for (i = 0; i < pag; i++) {
+        int allocated_page = slot_top - 1 - i;
+        if (process_PT[allocated_page].bits.present) {
+          free_frame(get_frame(process_PT, allocated_page));
+          del_ss_pag(process_PT, allocated_page);
+        }
+      }
+      list_add_tail(lhcurrent, &freequeue);
+      return -EAGAIN;
+    }
+
+    set_ss_pag(process_PT, child_page, new_ph_pag);
+
+    /* Map child page into parent PT to copy contents */
+    set_ss_pag(parent_PT, temp_page, new_ph_pag);
+    copy_data((void*)(parent_page<<12), (void*)(temp_page<<12), PAGE_SIZE);
+    del_ss_pag(parent_PT, temp_page);
+    /* Flush TLB for the temp mapping */
+    set_cr3(get_DIR(current()));
+  }
+
+  /* Final TLB flush after stack copy */
   set_cr3(get_DIR(current()));
 
   uchild->task.PID=++global_PID;
@@ -254,9 +309,14 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     copy_data(current(), uc, sizeof(union task_union));
     c->TID = ++global_TID;
 
-    // Calcular slot de pila basado en índice en task[]
-    int task_idx = ((int)c - (int)task) / sizeof(union task_union);
-    c->user_stack_base = STACK_SLOT_BASE(task_idx);
+    // Buscar espacio libre para pila de usuario (8 páginas alineadas)
+    page_table_entry *PT = get_PT(c);
+    c->user_stack_base = search_free_page(PT, STACK_SLOT_PAGES);
+    if (c->user_stack_base < 0) {
+        // No hay espacio para la pila del thread
+        list_add_tail(l, &freequeue);
+        return -ENOMEM;
+    }
     
     // Alocar frames para pila de usuario del thread (STACK_INITIAL_PAGES páginas)
     int frames[STACK_INITIAL_PAGES];
@@ -274,7 +334,6 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     
     // Mapear frames en la tabla de páginas (compartida con el proceso)
     // Las páginas van en el tope del slot
-    page_table_entry *PT = get_PT(c);
     for (i = 0; i < STACK_INITIAL_PAGES; i++) {
         int page = c->user_stack_base + STACK_SLOT_PAGES - 1 - i;
         set_ss_pag(PT, page, frames[i]);

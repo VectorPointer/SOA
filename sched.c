@@ -204,9 +204,9 @@ void init_task1(void)
 
   set_user_pages(c);
 
-  /* Crear pila de usuario para task1 */
-  int task_idx = ((int)c - (int)task) / sizeof(union task_union);
-  c->user_stack_base = STACK_SLOT_BASE(task_idx);
+  /* Crear pila de usuario para task1 usando el primer slot bajo STACK_SLOT_TOP */
+  int slot_id = 0;  /* Task 0 (idle) no usa pila; task1 ocupa el slot 0 */
+  c->user_stack_base = STACK_SLOT_TOP - (slot_id + 1) * STACK_SLOT_PAGES;
   
   page_table_entry *PT = get_PT(c);
   int i;
@@ -223,9 +223,11 @@ void init_task1(void)
   set_cr3(c->dir_pages_baseAddr);
   
   /* Inicializar TLS y calcular ESP inicial */
-  struct tls *tls_ptr = (struct tls*)(((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls));
+  unsigned long tls_addr = ((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls);
+  struct tls *tls_ptr = (struct tls*)tls_addr;
   tls_ptr->errno = 0;
-  task1_user_esp = (unsigned long)tls_ptr - 16;
+  /* ESP apunta a donde iría el return address (debajo del TLS y parámetros) */
+  task1_user_esp = tls_addr - 12;  /* -4 (TLS) - 4 (param) - 4 (func) - 4 (ret addr) pero ya restamos TLS */
 }
 
 void init_freequeue()

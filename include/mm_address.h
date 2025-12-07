@@ -27,8 +27,6 @@
 #define STACK_SLOT_PAGES    8       /* 8 páginas por slot (32KB max) */
 #define STACK_INITIAL_PAGES 2       /* 2 páginas iniciales (8KB) */
 #define STACK_SLOT_TOP      0x400   /* Página lógica 1024 = 4MB, primera página no usable */
-/* Slot N: páginas [STACK_SLOT_TOP - (N+1)*STACK_SLOT_PAGES, STACK_SLOT_TOP - N*STACK_SLOT_PAGES) */
-#define STACK_SLOT_BASE(n)  (STACK_SLOT_TOP - ((n)+1)*STACK_SLOT_PAGES)
 
 #define PH_PAGE(x) (x>>12)
 

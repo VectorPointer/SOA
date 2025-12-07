@@ -266,3 +266,25 @@ void del_ss_pag(page_table_entry *PT, unsigned logical_page)
 unsigned int get_frame (page_table_entry *PT, unsigned int logical_page){
      return PT[logical_page].bits.pbase_addr; 
 }
+
+int search_free_page(page_table_entry *PT, int size) { 
+  int start = NUM_PAG_KERNEL + NUM_PAG_DATA + NUM_PAG_CODE;
+  // Alinear al primer múltiplo de 'size'
+  // Esto asegura que user_stack_base esté alineado (importante para TLS)
+  if (start % size != 0) {
+    start = ((start / size) + 1) * size;
+  }
+  
+  for (int pag = start; pag + size <= TOTAL_PAGES; pag += size) {
+    int free = 1;
+    for(int i = 0; i < size; ++i) {
+      if(PT[pag+i].bits.present != 0) {
+        free = 0;
+        break;
+      }
+    }
+    if (free) return pag;
+  }
+  return -1;
+}
+

@@ -84,8 +84,8 @@ int access_ok(int type, const void * addr, unsigned long size)
   }
   
   /* Check if in user stack slots region (for threads) */
-  /* Stack slots are from STACK_SLOT_BASE(NR_TASKS-1) to STACK_SLOT_TOP */
-  unsigned long stack_region_start = STACK_SLOT_BASE(NR_TASKS-1);
+  /* Stack slots span from the last slot base up to STACK_SLOT_TOP */
+  unsigned long stack_region_start = STACK_SLOT_TOP - (NR_TASKS) * STACK_SLOT_PAGES;
   unsigned long stack_region_end = STACK_SLOT_TOP;
   if ((addr_ini >= stack_region_start) && (addr_fin <= stack_region_end)) {
     return 1;

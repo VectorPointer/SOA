@@ -59,9 +59,10 @@ Implementación paso a paso:
    - Asigna un nuevo TID único (global_TID++)
 
 3. Calcular slot de pila:
-   - task_idx = posición del task en el array task[]
-   - user_stack_base = STACK_SLOT_BASE(task_idx)
-   - Cada slot tiene STACK_SLOT_PAGES (8) páginas
+   - Buscar espacio libre para STACK_SLOT_PAGES (8) páginas alineadas a 8
+   - user_stack_base = search_free_page(PT, STACK_SLOT_PAGES)
+   - Validar que el espacio está disponible (user_stack_base >= 0)
+   - La alineación garantiza que __get_errno_location funcione correctamente
 
 4. Asignar pila de usuario:
    - Aloca STACK_INITIAL_PAGES (2) frames físicos
@@ -327,14 +328,27 @@ Ventajas de este enfoque:
     STACK_SLOT_PAGES    = 8    // Páginas por slot (32KB max)
     STACK_INITIAL_PAGES = 2    // Páginas iniciales (8KB)
     STACK_SLOT_TOP      = 0x400  // Página 1024 (4MB)
-    STACK_SLOT_BASE(n)  = STACK_SLOT_TOP - (n+1)*STACK_SLOT_PAGES
+    Base del slot n: STACK_SLOT_TOP - (n+1)*STACK_SLOT_PAGES
 
-8.2 Distribución de slots
--------------------------
-    Slot 0 (task[0]): páginas 0x3F8 - 0x3FF
-    Slot 1 (task[1]): páginas 0x3F0 - 0x3F7
-    Slot 2 (task[2]): páginas 0x3E8 - 0x3EF
-    ...
+8.2 Búsqueda de espacio libre
+----------------------------
+La función search_free_page(PT, size) busca 'size' páginas consecutivas libres
+alineadas a 'size' páginas:
+
+1. Comienza en NUM_PAG_KERNEL + NUM_PAG_DATA + NUM_PAG_CODE
+2. Alinea el punto de inicio a múltiplo de 'size'
+3. Busca 'size' páginas consecutivas sin mapeo
+4. Retorna la página base (alineada) o -1 si no hay espacio
+
+Ejemplo: Si size=8 (STACK_SLOT_PAGES), busca en páginas alineadas a 8:
+   - Primer slot: páginas 288-295 (aligned)
+   - Segundo slot: páginas 296-303 (aligned)
+   - etc.
+
+Ventajas:
+- Las pilas no están limitadas a posiciones fijas del array task[]
+- Se pueden crear muchos threads sin depender del número de tareas
+- El TLS se calcula correctamente porque los slots están alineados
 
 8.3 Layout de un slot (8 páginas = 32KB)
 -----------------------------------------
@@ -363,7 +377,7 @@ ESP inicial = tope_slot - sizeof(struct tls) - 12
 -----------------------
 Actualizado para permitir acceso a la región de slots de pila:
 - Región de código/datos: USER_FIRST_PAGE a USER_FIRST_PAGE+NUM_PAG_CODE+NUM_PAG_DATA
-- Región de stacks: STACK_SLOT_BASE(NR_TASKS-1) a STACK_SLOT_TOP
+- Región de stacks: STACK_SLOT_TOP - NR_TASKS*STACK_SLOT_PAGES a STACK_SLOT_TOP
 
 ================================================================================
 9. INICIALIZACIÓN
@@ -378,8 +392,9 @@ Inicializa user_stack_base a -1 para todos los tasks:
 9.2 init_task1 (sched.c)
 ------------------------
 Crea la pila de usuario para el proceso inicial:
-- Calcula el slot basado en el índice en task[]
-- Asigna STACK_INITIAL_PAGES frames
+- Usa el slot superior (slot_id = 0):
+    user_stack_base = STACK_SLOT_TOP - (slot_id + 1) * STACK_SLOT_PAGES
+- Asigna STACK_INITIAL_PAGES frames en la parte alta del slot
 - Inicializa el TLS
 - Exporta task1_user_esp para que system.c lo use en return_gate
 
@@ -470,6 +485,6 @@ COMPLETADOS:
 
 PENDIENTES:
 ❌ TODO 3: sys_fork: copiar pila usuario  
-❌ TODO 4: sys_exit: eliminar todos threads
+❌ TODO 4: sys_exit: eliminar todos threads //ELiminar todos los recursos, recorriendo task
 
 ================================================================================
