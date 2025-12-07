@@ -383,9 +383,9 @@ ESP inicial = tope_slot - sizeof(struct tls) - 12
 
 8.4 access_ok (utils.c)
 -----------------------
-Actualizado para permitir acceso a la región de slots de pila:
+Actualizado para permitir acceso a la pila del thread actual:
 - Región de código/datos: USER_FIRST_PAGE a USER_FIRST_PAGE+NUM_PAG_CODE+NUM_PAG_DATA
-- Región de stacks: STACK_SLOT_TOP - NR_TASKS*STACK_SLOT_PAGES a STACK_SLOT_TOP
+- Región de stacks: [current()->user_stack_base, current()->user_stack_base + STACK_SLOT_PAGES)
 
 ================================================================================
 9. INICIALIZACIÓN
@@ -450,5 +450,13 @@ TEST 8: Threads anidados (A crea B)
 - Un thread crea otro thread
 - Verifica que el conteo dinámico de threads funciona
 - Cualquier thread puede crear más threads
+
+TEST 9: Fork copia pila usuario
+- Comprueba que fork duplica la pila de usuario del thread llamante
+- El hijo valida que sus variables en pila tienen los mismos valores
+
+TEST 10: sys_exit mata threads
+- El proceso hijo crea threads y llama a exit(); se verifica que el teardown
+    limpia pilas y task_struct de todos los threads del proceso sin dejar restos
 
 ================================================================================
