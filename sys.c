@@ -249,23 +249,51 @@ int sys_gettime()
 void sys_exit()
 {  
   int i;
+  int pid = current()->PID;
+
+  /* Disable interrupts during teardown to avoid scheduling threads we are killing */
+  unsigned long flags;
+  asm volatile("pushf; pop %0; cli" : "=r"(flags));
 
   page_table_entry *process_PT = get_PT(current());
 
-  // Deallocate all the propietary physical pages
-  for (i=0; i<NUM_PAG_DATA; i++)
-  {
-    free_frame(get_frame(process_PT, PAG_LOG_INIT_DATA+i));
-    del_ss_pag(process_PT, PAG_LOG_INIT_DATA+i);
+  /* Terminate all threads of this process: free their user stacks and recycle task_struct */
+  for (i = 0; i < NR_TASKS; i++) {
+    struct task_struct *t = &task[i].task;
+    if (t->PID != pid) continue;
+
+    /* Free user stack pages for this thread (if any) */
+    if (t->user_stack_base >= 0) {
+      int page;
+      for (page = 0; page < STACK_SLOT_PAGES; page++) {
+        int logical = t->user_stack_base + page;
+        if (process_PT[logical].bits.present) {
+          free_frame(get_frame(process_PT, logical));
+          del_ss_pag(process_PT, logical);
+        }
+      }
+    }
+    t->user_stack_base = -1;
+
+    /* Remove from any ready/blocked queue (RUN is the current task) */
+    if (t->state != ST_RUN) list_del(&(t->list));
+
+    /* Recycle the descriptor */
+    t->PID = -1;
+    t->TID = -1;
+    list_add_tail(&(t->list), &freequeue);
   }
-  
-  /* Free task_struct */
-  list_add_tail(&(current()->list), &freequeue);
-  
-  current()->PID=-1;
-  current()->TID=-1;
-  
-  /* Restarts execution of the next process */
+
+  /* Free shared DATA pages of the process */
+  for (i = 0; i < NUM_PAG_DATA; i++) {
+    free_frame(get_frame(process_PT, PAG_LOG_INIT_DATA + i));
+    del_ss_pag(process_PT, PAG_LOG_INIT_DATA + i);
+  }
+
+  /* Restore interrupt flag if it was set */
+  if (flags & 0x200) asm volatile("sti");
+
+  /* Switch to next runnable task */
   sched_next_rr();
 }
 
@@ -341,8 +369,9 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     
     // Mapear temporalmente la página del tope para escribir TLS y parámetros
     page_table_entry *current_PT = get_PT(current());
-    int temp_page = TOTAL_PAGES - 1;  // Usar última página como temporal
+    int temp_page = TOTAL_PAGES - STACK_SLOT_PAGES * NR_TASKS - 1;  // scratch fuera de slots (como en fork)
     set_ss_pag(current_PT, temp_page, frames[0]);  // frames[0] es el tope
+    set_cr3(get_DIR(current())); /* flush TLB after temp mapping */
     
     // Configurar el TLS + el paso de parámetros
     // TLS está en el tope fijo del SLOT (no de la página actual)
@@ -359,7 +388,7 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
     params[-3] = 0;                  // return address (fake)
     
     del_ss_pag(current_PT, temp_page);
-    set_cr3(get_DIR(current()));
+    set_cr3(get_DIR(current())); /* flush TLB after unmap */
 
     // ESP apunta a ret addr: tope del slot - sizeof(tls) - 12
     unsigned long user_esp = ((c->user_stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls) - 12;

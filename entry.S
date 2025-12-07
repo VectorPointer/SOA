@@ -129,8 +129,7 @@ ENTRY(iret_to_user)
 	iret
 
 ENTRY(pagefault_handler)
-    push 0x4(%esp)
-    call pagefault_routine;
+      call pagefault_routine;
 
 ENTRY(get_cr2)
     movl %cr2, %eax

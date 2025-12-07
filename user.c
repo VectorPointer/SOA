@@ -347,6 +347,44 @@ void test9_fork_copies_stack() {
     }
 }
 
+// TEST 10: sys_exit debe matar todos los threads del proceso
+void test10_thread_func(void* a) {
+    shared_counter++;
+    /* Simular trabajo corto */
+    int i;
+    for (i = 0; i < 10; i++) yield();
+}
+
+void test10_sys_exit_kills_threads() {
+    char msg[] = "TEST 10: sys_exit mata threads... ";
+    write(1, msg, strlen(msg));
+
+    int child = fork();
+    if (child < 0) {
+        char f[] = "FAIL (fork)\n";
+        write(1, f, strlen(f));
+        return;
+    }
+
+    if (child == 0) {
+        /* Hijo: crear threads y terminar proceso con exit */
+        ThreadCreate(test10_thread_func, (void*)0);
+        ThreadCreate(test10_thread_func, (void*)0);
+
+        int i;
+        for (i = 0; i < 50; i++) yield();
+
+        exit(); /* No debe dejar threads vivos ni recursos sin liberar */
+    }
+
+    /* Padre: deja que el hijo ejecute y muera */
+    int i;
+    for (i = 0; i < 200; i++) yield();
+
+    char ok[] = "OK\n";
+    write(1, ok, strlen(ok));
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -362,6 +400,7 @@ int __attribute__ ((__section__(".text.main")))
     test7_write_from_thread_stack();
     test8_nested_threads();
     test9_fork_copies_stack();
+    test10_sys_exit_kills_threads();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

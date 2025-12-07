@@ -70,14 +70,16 @@ Implementación paso a paso:
    - Las páginas van en: user_stack_base + STACK_SLOT_PAGES - 1 - i
 
 5. Inicializar contenido de la pila:
-   - Mapea temporalmente el frame del tope (usando página TOTAL_PAGES-1)
+     - Mapea temporalmente el frame del tope usando una página scratch fuera de los slots de pila
+         (TOTAL_PAGES - STACK_SLOT_PAGES*NR_TASKS - 1), igual que fork
+     - Tras mapear/desmapear se hace flush del TLB con set_cr3()
    - Configura el TLS en el tope del slot:
      * tls_ptr->errno = 0
    - Configura los parámetros para pthread_wrapper (debajo del TLS):
      * params[-1] = parameter  (arg2 para pthread_wrapper)
      * params[-2] = function   (arg1 para pthread_wrapper)
      * params[-3] = 0          (return address falso)
-   - Desmapea la página temporal
+     - Desmapea la página temporal y flushea TLB
 
 5. Configurar contexto de hardware (CTX_HW) para iret:
    - stack[KERNEL_STACK_SIZE - 1] = __USER_DS (SS)
@@ -195,7 +197,6 @@ el código de error en el TLS del thread actual.
 Manejador de excepciones de page fault:
 
     ENTRY(pagefault_handler)
-        push 0x4(%esp)              // Push error code
         call pagefault_routine;
 
 4.2 get_cr2 (entry.S)
@@ -254,6 +255,13 @@ En setIdt() se registra el handler para la interrupción 14 (Page Fault):
 El fork crea un nuevo proceso. El proceso hijo hereda el PID del padre pero
 obtiene un nuevo PID y TID propios. El fork NO copia los otros threads del
 proceso padre - solo el thread que llama a fork existe en el proceso hijo.
+
+Notas relevantes:
+- La copia de DATA y de la pila usa una página scratch fuera de los slots de pila
+    (TOTAL_PAGES - STACK_SLOT_PAGES*NR_TASKS - 1) con flush de TLB tras cada
+    mapeo temporal.
+- Las pilas se copian en el mismo slot lógico, página a página, con frames
+    nuevos para el hijo.
 
 ================================================================================
 6. WRAPPER DE USUARIO (user-utils.S)
@@ -442,49 +450,5 @@ TEST 8: Threads anidados (A crea B)
 - Un thread crea otro thread
 - Verifica que el conteo dinámico de threads funciona
 - Cualquier thread puede crear más threads
-
-================================================================================
-11. ESTADO DEL PROYECTO - TODOs
-================================================================================
-
-COMPLETADOS:
-✅ TODO 1: Pila usuario proceso Init
-   - init_task1 crea pila de usuario con sistema de slots
-   - Variable task1_user_esp exportada para return_gate
-
-✅ TODO 2: Eliminar distinción thread master
-   - Todos los threads son iguales
-   - El conteo de threads se hace dinámicamente recorriendo task[]
-   - Eliminado campo thread_count de task_struct
-
-✅ TODO 5: ThreadCreate mapeo pilas separadas  
-   - Sistema de slots: 8 páginas por thread, hasta 32KB de stack
-   - TLS en posición fija al tope del slot
-   - Cálculo de slot basado en índice del task
-
-✅ TODO 6: ThreadCreate sin contexto SW
-   - Threads usan iret_to_user directamente (no ret_from_thread)
-   - No se configura CTX_SW, solo CTX_HW + ebp + ret addr
-   - iret_to_user configura segmentos y hace iret
-
-✅ TODO 7: ThreadCreate conteo threads anidados
-   - El conteo es dinámico (recorre task[] buscando mismo PID)
-   - Un thread puede crear otro thread sin problemas
-
-✅ TODO 8: ThreadExit cualquier thread puede ser último
-   - Cualquier thread puede ser el último del proceso
-   - No hay "thread master" - todos son iguales
-
-✅ TODO 9: ThreadExit pila multi-página
-   - sys_thread_exit libera todas las páginas del slot (STACK_SLOT_PAGES)
-   - Limpia correctamente mapeos y frames
-
-✅ TODO 10: Validar write con pila thread
-   - access_ok actualizado para permitir región de stacks
-   - write() funciona correctamente desde pilas de threads
-
-PENDIENTES:
-❌ TODO 3: sys_fork: copiar pila usuario  
-❌ TODO 4: sys_exit: eliminar todos threads //ELiminar todos los recursos, recorriendo task
 
 ================================================================================

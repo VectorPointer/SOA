@@ -83,12 +83,13 @@ int access_ok(int type, const void * addr, unsigned long size)
     }
   }
   
-  /* Check if in user stack slots region (for threads) */
-  /* Stack slots span from the last slot base up to STACK_SLOT_TOP */
-  unsigned long stack_region_start = STACK_SLOT_TOP - (NR_TASKS) * STACK_SLOT_PAGES;
-  unsigned long stack_region_end = STACK_SLOT_TOP;
-  if ((addr_ini >= stack_region_start) && (addr_fin <= stack_region_end)) {
-    return 1;
+  /* Check if in current thread's stack slot */
+  if (current()->user_stack_base >= 0) {
+    unsigned long slot_start = current()->user_stack_base;
+    unsigned long slot_end = slot_start + STACK_SLOT_PAGES;
+    if ((addr_ini >= slot_start) && (addr_fin <= slot_end)) {
+      return 1;
+    }
   }
   
   return 0;

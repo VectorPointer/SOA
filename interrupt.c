@@ -52,7 +52,7 @@ void keyboard_routine()
 
 extern unsigned long get_cr2();
 
-void pagefault_routine() {
+void pagefault_routine(void) {
     unsigned long fault_addr = get_cr2();
     unsigned int fault_page = fault_addr >> 12;
     page_table_entry *PT = get_PT(current());
@@ -74,12 +74,11 @@ void pagefault_routine() {
     
     // Page fault no recuperable
     printk("Page Fault Exception at address 0x");
-    // Imprimir dirección en hex (simplificado)
     char hex[9];
     int i;
     for (i = 7; i >= 0; i--) {
-        int digit = (fault_addr >> (i*4)) & 0xF;
-        hex[7-i] = digit < 10 ? '0' + digit : 'A' + digit - 10;
+      int digit = (fault_addr >> (i*4)) & 0xF;
+      hex[7-i] = digit < 10 ? '0' + digit : 'A' + digit - 10;
     }
     hex[8] = '\0';
     printk(hex);
