@@ -16,6 +16,12 @@
 
 enum state_t { ST_RUN, ST_READY, ST_BLOCKED };
 
+struct keyboard_event {
+  int stack_base;
+  void (*wrapper)(void (*func)(char key, int pressed));
+  void (*func)(char key, int pressed);
+};
+
 struct task_struct {
   int PID;			/* Process ID. This MUST be the first field of the struct. */
   int TID;          /* Thread ID. Único para cada thread. */
@@ -26,6 +32,7 @@ struct task_struct {
   enum state_t state;		/* State of the process */
   int total_quantum;		/* Total quantum of the process */
   struct stats p_stats;		/* Process stats */
+  struct keyboard_event kb_ev;
 };
 
 struct tls {

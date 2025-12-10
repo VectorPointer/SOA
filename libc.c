@@ -60,3 +60,14 @@ int pthread_wrapper(void (*function)(void* arg), void* parameter) {
     function(parameter);
     return ThreadExit();
 }
+
+// Declarar interrupt_2b como función externa de assembly
+extern void interrupt_2b(void);
+
+void keyboard_event_wrapper(void (*func)(char key, int pressed), char key, int pressed) {
+    // Ejecutar la función de callback de usuario
+    func(key, pressed);
+    
+    // Ejecutar int 0x2b para devolver el control
+    interrupt_2b();
+}

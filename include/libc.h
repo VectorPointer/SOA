@@ -36,4 +36,10 @@ int ThreadExit(void);
 
 int pthread_wrapper(void (*function)(void* arg), void* parameter);
 
+int KeyboardEvent(void (*func)(char key, int pressed)); 
+
+void keyboard_event_wrapper(void (*func)(char key, int pressed), char key, int pressed);
+
+void interrupt_2b(void);  // Hacer int 0x2b desde usuario
+
 #endif  /* __LIBC_H__ */

@@ -47,7 +47,48 @@ void keyboard_routine()
 {
   unsigned char c = inb(0x60);
   
-  if (c&0x80) printc_xy(0, 0, char_map[c&0x7f]);
+  
+  // Si hay un handler registrado y no estamos ya en un keyboard event
+  char key = char_map[c & 0x7f];
+  int pressed = !(c & 0x80);
+
+  if (current()->kb_ev.func == NULL) return;
+  if (current()->kb_ev.wrapper == NULL) return;
+  if (current()->kb_ev.stack_base == NULL) return;
+  
+  //if (c&0x80) printc_xy(0, 0, char_map[c&0x7f]);
+
+  unsigned long tls_addr = ((current()->kb_ev.stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls);
+  struct tls *tls_ptr = (struct tls*)tls_addr;
+  tls_ptr->errno = 0;
+
+  int *params = (int *)tls_ptr;
+  
+  // Llenar los parámetros dinámicamente
+  params[-1] = pressed;               // arg3: pressed
+  params[-2] = (int)key;              // arg2: key
+  params[-3] = (int)current()->kb_ev.func; // arg1 func
+  params[-4] = 0;                     // return address (fake)
+  
+  set_cr3(get_DIR(current())); /* flush TLB after unmap */
+  // Calcular ESP de la pila auxiliar (apuntando a los parámetros)
+  unsigned long user_esp = ((current()->kb_ev.stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls) - 16;
+
+  union task_union *uc = (union task_union*)current();
+  uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS; // SS
+  uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;  // ESP
+  uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;     // EFLAGS (IF=1)
+  uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS; // CS
+  uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)current()->kb_ev.wrapper; // EIP
+
+  
+  // switch_stack: pop ebp, ret -> iret_to_user -> iret a pthread_wrapper
+  extern void iret_to_user(void);
+  uc->stack[KERNEL_STACK_SIZE - 6] = (unsigned long)&iret_to_user; // ret addr
+  
+  uc->stack[KERNEL_STACK_SIZE - 7] = 0;                            // fake ebp
+
+  current()->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 7];
 }
 
 extern unsigned long get_cr2();
@@ -135,6 +176,7 @@ void clock_handler();
 void keyboard_handler();
 void system_call_handler();
 void pagefault_handler();
+void interrupt_2b_handler();
 
 void setMSR(unsigned long msr_number, unsigned long high, unsigned long low);
 
@@ -157,6 +199,7 @@ void setIdt()
   setInterruptHandler(32, clock_handler, 0);
   setInterruptHandler(33, keyboard_handler, 0);
   setInterruptHandler(14, pagefault_handler, 0);
+  setInterruptHandler(0x2b, interrupt_2b_handler, 3);  /* Accesible desde user */
 
   setSysenter();
 

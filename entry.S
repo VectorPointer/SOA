@@ -134,3 +134,23 @@ ENTRY(pagefault_handler)
 ENTRY(get_cr2)
     movl %cr2, %eax
     ret
+
+/* Handler para int 0x2b - retornar de keyboard event */
+ENTRY(interrupt_2b_handler)
+      /* Verificar si estamos en keyboard event */
+      call current
+      movl %eax, %edi
+      movl 64(%edi), %eax  /* kb_ev.stack_base offset en task_struct */
+      cmpl $0, %eax
+      jge interrupt_2b_nop  /* Si >= 0, no estamos en handler, ignorar */
+      
+      /* Restaurar stack_base a positivo */
+      negl %eax
+      movl %eax, 64(%edi)
+      
+      /* Restaurar contexto y retornar vía iret normal */
+      RESTORE_ALL
+      iret
+
+interrupt_2b_nop:
+      iret  /* No hacer nada si no estamos en keyboard handler */

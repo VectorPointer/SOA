@@ -140,14 +140,25 @@ ENTRY(ThreadExit)
 	ret
 
 ENTRY(__get_errno_location)
-    /* TLS está en tope del slot - 4 bytes (sizeof(struct tls) = 4)
-     * slot_base_page = (ESP >> 12) & ~7  (alinear a 8 páginas)
-     * tls_addr = (slot_base_page + 8) << 12 - 4
-     */
     movl %esp, %eax
-    shrl $12, %eax
-    andl $0xFFFFFFF8, %eax
-    addl $8, %eax
-    shll $12, %eax
-    subl $4, %eax
+    andl $0xFFFFF000, %eax
+    ret
+
+/* int KeyboardEvent(void (*func)(char key, int pressed)); */
+ENTRY(KeyboardEvent)
+    pushl %ebp
+    movl %esp, %ebp
+    pushl %ebx
+    movl $16, %eax
+    movl 0x8(%ebp), %ebx	//func
+    movl $keyboard_event_wrapper, %ecx  //keyboard_event_wrapper
+    call syscall_sysenter
+    popl %ebx
+    test %eax, %eax
+    js nok
+    popl %ebp
+    ret
+
+ENTRY(interrupt_2b)
+    int $0x2b
     ret

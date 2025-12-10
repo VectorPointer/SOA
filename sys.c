@@ -212,9 +212,9 @@ int sys_fork(void)
 #define TAM_BUFFER 512
 
 int sys_write(int fd, char *buffer, int nbytes) {
-char localbuffer [TAM_BUFFER];
-int bytes_left;
-int ret;
+    char localbuffer [TAM_BUFFER];
+    int bytes_left;
+    int ret;
 
     if ((ret = check_fd(fd, ESCRIPTURA)))
         return ret;
@@ -452,5 +452,63 @@ int sys_thread_exit(void) {
     current()->TID = -1;
     
     sched_next_rr(); // nunca retorna
+    return 0;
+}
+
+int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_event_wrapper)(void (*func)(char key, int pressed))) {
+    // Validar puntero NULL
+    //if (func == NULL) return -EINVAL;
+    
+    // no asignar memoria si ya la tiene
+    if (current()->kb_ev.stack_base == NULL) {
+        page_table_entry *PT = get_PT(current());
+        int aux_stack_base = search_free_page(PT, STACK_SLOT_PAGES);
+        if (aux_stack_base < 0) {
+            return -ENOMEM;
+        }
+        
+        // Alocar frames para pila auxiliar (STACK_INITIAL_PAGES páginas)
+        int frames[STACK_INITIAL_PAGES];
+        int i;
+        for (i = 0; i < STACK_INITIAL_PAGES; i++) {
+            frames[i] = alloc_frame();
+            if (frames[i] == -1) {
+                // Liberar frames ya alocados
+                int j;
+                for (j = 0; j < i; j++) free_frame(frames[j]);
+                return -ENOMEM;
+            }
+        }
+        
+        // Mapear frames en la tabla de páginas
+        // Las páginas van en el tope del slot
+        for (i = 0; i < STACK_INITIAL_PAGES; i++) {
+            int page = aux_stack_base + STACK_SLOT_PAGES - 1 - i;
+            set_ss_pag(PT, page, frames[i]);
+        }
+        current()->kb_ev.stack_base = aux_stack_base;
+        
+    /*
+        // Mapear temporalmente la página del tope para escribir TLS y preparar wrapper
+        page_table_entry *current_PT = get_PT(current());
+        int temp_page = TOTAL_PAGES - STACK_SLOT_PAGES * NR_TASKS - 1;
+        
+        set_ss_pag(current_PT, temp_page, frames[0]);
+        set_cr3(get_DIR(current())); // flush TLB 
+        
+        // TLS en el tope del slot
+        int *slot_top = (int*)((temp_page << 12) + PAGE_SIZE);
+        struct tls *tls_ptr = (struct tls*)(slot_top) - 1;
+        tls_ptr->errno = 0;
+        
+        del_ss_pag(current_PT, temp_page);
+        set_cr3(get_DIR(current())); // flush TLB 
+        */
+    }
+    
+    // Registrar la función
+    current()->kb_ev.func = func;
+    current()->kb_ev.wrapper = keyboard_event_wrapper;
+    
     return 0;
 }
