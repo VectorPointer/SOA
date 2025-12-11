@@ -388,24 +388,16 @@ void test10_sys_exit_kills_threads() {
 }
 
 // TEST 11: KeyboardEvent básico - registrar handler
-volatile int key_pressed_count = 0;
-volatile char last_key_received = 0;
-volatile int last_key_was_pressed = -1;
+int count = 0;
 
 void test11_keyboard_handler(char key, int pressed) {
-    last_key_received = key;
-    last_key_was_pressed = pressed;
-    key_pressed_count++;
+    ++count;
     // IMPORTANTE: Debe terminar con interrupt_2b()
 }
 
 void test11_keyboard_basic() {
     char msg[] = "TEST 11: KeyboardEvent basico... ";
     write(1, msg, strlen(msg));
-    
-    key_pressed_count = 0;
-    last_key_received = 0;
-    last_key_was_pressed = -1;
     
     int ret = KeyboardEvent(test11_keyboard_handler);
     if (ret < 0) {
@@ -419,26 +411,10 @@ void test11_keyboard_basic() {
     char m2[] = "  Presiona teclas para ver eventos...\n";
     write(1, m2, strlen(m2));
     
-    // Esperar algunos eventos de teclado
-    int i;
-    for (i = 0; i < 5000; i++) {
-        if (key_pressed_count > 0) {
-            char info[] = "  Evento recibido: key=";
-            write(1, info, strlen(info));
-            char k[2] = {last_key_received, '\0'};
-            write(1, k, 1);
-            if (last_key_was_pressed) {
-                char p[] = " (pressed)\n";
-                write(1, p, strlen(p));
-            } else {
-                char p[] = " (released)\n";
-                write(1, p, strlen(p));
-            }
-            break;
-        }
-        yield();
-    }
-    while(1);
+    // esperar hasta q el keyboard_envent lo saque del while
+    while(count == 0);
+    char m3[] = "OK EJECUCION";
+    write(1, m3, strlen(m));
 }
 
 // TEST 12: Syscalls dentro de handler deben retornar EINPROGRESS
@@ -690,87 +666,6 @@ void test18_null_handler() {
     }
 }
 
-// TEST REALISTA: Thread imprimiendo + keyboard event cambia el texto
-volatile char* current_message = "";
-volatile int keep_printing = 1;
-
-void realistic_keyboard_handler(char key, int pressed) {
-    if (pressed) {  // Solo cuando se presiona (no al soltar)
-        current_message = "FUNCIONAA";
-    }
-    interrupt_2b();
-}
-
-void printing_thread(void* arg) {
-    while (keep_printing) {
-        // Limpiar línea y imprimir mensaje actual
-        char clear[] = "\r                                        \r";
-        write(1, clear, strlen(clear));
-        
-        char prefix[] = "Mensaje actual: ";
-        write(1, prefix, strlen(prefix));
-        write(1, (char*)current_message, strlen((char*)current_message));
-        
-        // Pequeña pausa
-        int i;
-        for (i = 0; i < 100; i++) yield();
-    }
-}
-
-void test_realistic() {
-    char header[] = "\n=== TEST REALISTA: Thread + Keyboard ===\n\n";
-    write(1, header, strlen(header));
-    
-    char msg1[] = "Creando thread que imprime constantemente...\n";
-    write(1, msg1, strlen(msg1));
-    
-    // Mensaje inicial vacío
-    current_message = "";
-    
-    // Crear thread que imprime
-    int tid = ThreadCreate(printing_thread, NULL);
-    if (tid < 0) {
-        char f[] = "FAIL: No se pudo crear thread\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    // Esperar un poco para ver el mensaje vacío
-    int i;
-    for (i = 0; i < 500; i++) yield();
-    
-    char msg2[] = "\nRegistrando handler de teclado...\n";
-    write(1, msg2, strlen(msg2));
-    
-    // Registrar handler
-    int ret = KeyboardEvent(realistic_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL: No se pudo registrar handler\n";
-        write(1, f, strlen(f));
-        keep_printing = 0;
-        return;
-    }
-    
-    char msg3[] = "Presiona cualquier tecla para cambiar el mensaje!\n";
-    write(1, msg3, strlen(msg3));
-    char msg4[] = "(El thread sigue imprimiendo el mensaje actual)\n\n";
-    write(1, msg4, strlen(msg4));
-    
-    // Dejar que imprima por un rato (esperando input del usuario)
-    for (i = 0; i < 10000; i++) {
-        yield();
-    }
-    
-    // Detener el thread
-    keep_printing = 0;
-    
-    // Esperar a que termine
-    for (i = 0; i < 200; i++) yield();
-    
-    char footer[] = "\n\nTest terminado!\n";
-    write(1, footer, strlen(footer));
-}
-
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -792,8 +687,8 @@ int __attribute__ ((__section__(".text.main")))
     write(1, keyboard_header, strlen(keyboard_header));
     
     test11_keyboard_basic();
-    //test12_syscall_in_handler();
-    //test13_interrupt_2b_outside();
+    test12_syscall_in_handler();
+    test13_interrupt_2b_outside();
     //test14_separate_aux_stack();
     //test15_handler_access_globals();
     //test16_multiple_events();
@@ -803,8 +698,6 @@ int __attribute__ ((__section__(".text.main")))
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));
 
-    //test_realistic();
-    
     while(1) { }
 }
 

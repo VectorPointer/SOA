@@ -8,10 +8,6 @@
 
 int REGS[7]; // Space to save REGISTERS
 
-// TLS: errno en base de página de pila (ESP & 0xFFFFF000)
-// La implementación está en entry.S
-extern int* __get_errno_location(void);
-
 void itoa(int a, char *b)
 {
   int i, i1;
@@ -61,13 +57,7 @@ int pthread_wrapper(void (*function)(void* arg), void* parameter) {
     return ThreadExit();
 }
 
-// Declarar interrupt_2b como función externa de assembly
-extern void interrupt_2b(void);
-
 void keyboard_event_wrapper(void (*func)(char key, int pressed), char key, int pressed) {
-    // Ejecutar la función de callback de usuario
     func(key, pressed);
-    
-    // Ejecutar int 0x2b para devolver el control
     interrupt_2b();
 }

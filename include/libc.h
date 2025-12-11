@@ -9,7 +9,7 @@
 #include <stats.h>
 
 /* errno en TLS */
-extern int* __get_errno_location(void);
+int* __get_errno_location(void);
 #define errno (*__get_errno_location())
 
 int write(int fd, char *buffer, int size);

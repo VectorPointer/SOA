@@ -48,6 +48,7 @@ int sys_ni_syscall()
 
 int sys_getpid()
 {
+    if (current()->in_kb_ev) return -EINPROGRESS; 
     return current()->PID;
 }
 
@@ -61,6 +62,7 @@ int ret_from_fork()
 
 int sys_fork(void)
 {
+  if (current()->in_kb_ev) return -EINPROGRESS; 
   struct list_head *lhcurrent = NULL;
   union task_union *uchild;
   
@@ -184,6 +186,7 @@ int sys_fork(void)
   uchild->task.PID=++global_PID;
   uchild->task.TID=++global_TID;
   uchild->task.state=ST_READY;
+  uchild->task.in_kb_ev=0;
 
   int register_ebp;		/* frame pointer */
   /* Map Parent's ebp to child's stack */
@@ -212,6 +215,7 @@ int sys_fork(void)
 #define TAM_BUFFER 512
 
 int sys_write(int fd, char *buffer, int nbytes) {
+    if (current()->in_kb_ev) return -EINPROGRESS; 
     char localbuffer [TAM_BUFFER];
     int bytes_left;
     int ret;
@@ -243,11 +247,13 @@ extern int zeos_ticks;
 
 int sys_gettime()
 {
+  if (current()->in_kb_ev) return -EINPROGRESS; 
   return zeos_ticks;
 }
 
 void sys_exit()
 {  
+  if (current()->in_kb_ev) return;
   int i;
   int pid = current()->PID;
 
@@ -300,6 +306,7 @@ void sys_exit()
 /* System call to force a task switch */
 int sys_yield()
 {
+  if (current()->in_kb_ev) return -EINPROGRESS; 
   force_task_switch();
   return 0;
 }
@@ -308,6 +315,7 @@ extern int remaining_quantum;
 
 int sys_get_stats(int pid, struct stats *st)
 {
+  if (current()->in_kb_ev) return -EINPROGRESS; 
   int i;
   
   if (!access_ok(VERIFY_WRITE, st, sizeof(struct stats))) return -EFAULT; 
@@ -327,6 +335,7 @@ int sys_get_stats(int pid, struct stats *st)
 }
 
 int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthread_wrapper) {
+    if (current()->in_kb_ev) return -EINPROGRESS; 
     if (list_empty(&freequeue)) return -ENOMEM;
     struct list_head *l = list_first(&freequeue);
     list_del(l);
@@ -414,6 +423,7 @@ int sys_thread_create(void (*function)(void* arg), void* parameter, void* pthrea
 }
 
 int sys_thread_exit(void) {
+    if (current()->in_kb_ev) return -EINPROGRESS; 
     int my_pid = current()->PID;
     int i;
     
@@ -456,18 +466,29 @@ int sys_thread_exit(void) {
 }
 
 int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_event_wrapper)(void (*func)(char key, int pressed))) {
+    if (current()->in_kb_ev) return -EINPROGRESS; 
     // Validar puntero NULL
-    //if (func == NULL) return -EINVAL;
+    if (func == NULL) return -EINVAL;
     
-    // no asignar memoria si ya la tiene
-    if (current()->kb_ev.stack_base == NULL) {
+    // No asignar memoria si ya la tiene
+    if (current()->kb_ev == NULL) {
         page_table_entry *PT = get_PT(current());
-        int aux_stack_base = search_free_page(PT, STACK_SLOT_PAGES);
-        if (aux_stack_base < 0) {
-            return -ENOMEM;
-        }
+        // Asignar memoria para el contenido del puntero kb_ev
+        int kb_ev_base = search_free_page(PT, STACK_SLOT_PAGES);
+        if (kb_ev_base < 0) return -ENOMEM;
+
+        int frame = alloc_frame();
+        if (frame < 0) return -ENOMEM;
+
+        set_ss_pag(PT, kb_ev_base, frame);
         
-        // Alocar frames para pila auxiliar (STACK_INITIAL_PAGES páginas)
+        // Ahora podemos asignar el puntero
+        current()->kb_ev = (struct keyboard_event*)(kb_ev_base << 12);
+
+        // Asignar memoria a la pila auxiliar (STACK_INITIAL_PAGES páginas)
+        int aux_stack_base = search_free_page(PT, STACK_SLOT_PAGES);
+        if (aux_stack_base < 0) return -ENOMEM;
+        
         int frames[STACK_INITIAL_PAGES];
         int i;
         for (i = 0; i < STACK_INITIAL_PAGES; i++) {
@@ -486,29 +507,12 @@ int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_even
             int page = aux_stack_base + STACK_SLOT_PAGES - 1 - i;
             set_ss_pag(PT, page, frames[i]);
         }
-        current()->kb_ev.stack_base = aux_stack_base;
-        
-    /*
-        // Mapear temporalmente la página del tope para escribir TLS y preparar wrapper
-        page_table_entry *current_PT = get_PT(current());
-        int temp_page = TOTAL_PAGES - STACK_SLOT_PAGES * NR_TASKS - 1;
-        
-        set_ss_pag(current_PT, temp_page, frames[0]);
-        set_cr3(get_DIR(current())); // flush TLB 
-        
-        // TLS en el tope del slot
-        int *slot_top = (int*)((temp_page << 12) + PAGE_SIZE);
-        struct tls *tls_ptr = (struct tls*)(slot_top) - 1;
-        tls_ptr->errno = 0;
-        
-        del_ss_pag(current_PT, temp_page);
-        set_cr3(get_DIR(current())); // flush TLB 
-        */
+        current()->kb_ev->stack_base = aux_stack_base;
     }
     
     // Registrar la función
-    current()->kb_ev.func = func;
-    current()->kb_ev.wrapper = keyboard_event_wrapper;
+    current()->kb_ev->func = func;
+    current()->kb_ev->wrapper = keyboard_event_wrapper;
     
     return 0;
 }

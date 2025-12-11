@@ -165,6 +165,7 @@ void init_idle (void)
   c->PID=0;
   c->TID=0;
   c->user_stack_base=-1;  /* idle no usa pila de usuario */
+  c->in_kb_ev=0;
 
   c->total_quantum=DEFAULT_QUANTUM;
 
@@ -191,6 +192,7 @@ void init_task1(void)
 
   c->PID=1;
   c->TID=1;
+  c->in_kb_ev=0;
 
   c->total_quantum=DEFAULT_QUANTUM;
 
@@ -241,6 +243,7 @@ void init_freequeue()
   {
     task[i].task.PID=-1;
     task[i].task.TID=-1;
+    task[i].task.kb_ev=0;
     task[i].task.user_stack_base=-1;
     list_add_tail(&(task[i].task.list), &freequeue);
   }
@@ -257,6 +260,10 @@ struct task_struct* current()
   int ret_value;
   
   return (struct task_struct*)( ((unsigned int)&ret_value) & 0xfffff000);
+}
+
+int* in_kb_event() {
+    return &current()->in_kb_ev;
 }
 
 struct task_struct* list_head_to_task_struct(struct list_head *l)
