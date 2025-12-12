@@ -474,7 +474,7 @@ int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_even
     if (current()->kb_ev == NULL) {
         page_table_entry *PT = get_PT(current());
         // Asignar memoria para el contenido del puntero kb_ev
-        int kb_ev_base = search_free_page(PT, STACK_SLOT_PAGES);
+        int kb_ev_base = search_free_page(PT, 1);
         if (kb_ev_base < 0) return -ENOMEM;
 
         int frame = alloc_frame();
@@ -483,7 +483,6 @@ int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_even
         set_ss_pag(PT, kb_ev_base, frame);
         
         // Ahora podemos asignar el puntero
-        current()->kb_ev = (struct keyboard_event*)(kb_ev_base << 12);
 
         // Asignar memoria a la pila auxiliar (STACK_INITIAL_PAGES páginas)
         int aux_stack_base = search_free_page(PT, STACK_SLOT_PAGES);
@@ -507,6 +506,7 @@ int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_even
             int page = aux_stack_base + STACK_SLOT_PAGES - 1 - i;
             set_ss_pag(PT, page, frames[i]);
         }
+        current()->kb_ev = (struct keyboard_event*)(kb_ev_base << 12);
         current()->kb_ev->stack_base = aux_stack_base;
     }
     

@@ -137,24 +137,14 @@ ENTRY(get_cr2)
 
 /* Handler para int 0x2b - retornar de keyboard event */
 ENTRY(interrupt_2b_handler)
-      /* Obtener current() directamente desde %esp */
-      movl %esp, %eax
-      andl $0xfffff000, %eax  /* %eax = current() */
-      
-      /* Acceder a in_kb_ev en offset 12 (68 bytes desde inicio de task_struct) */
-      cmpl $0, 12(%eax)  /* Si current()->in_kb_ev == 0, no estamos en handler */
-      je interrupt_2b_nop  /* Si es 0, no hacer nada */
-      
-      /* Estamos en keyboard event (in_kb_ev == 1) */
-      movl $0, 12(%eax)  /* current()->in_kb_ev = 0 */
-      
-      /* Descartar el frame de int 0x2b (EIP, CS, EFLAGS, ESP, SS) */
-      addl $20, %esp  /* 5 DWords = 20 bytes */
-      
-      /* Ahora ESP apunta al frame SAVE_ALL del keyboard_handler original */
-      /* Restaurar ese contexto */
+      SAVE_ALL
+      pushl %eax;
+      call user_to_system;
+      popl %eax;
+      EOI
+      call interrupt_2b_routine;
+      pushl %eax;
+      call system_to_user;
+      popl %eax;
       RESTORE_ALL
-
-interrupt_2b_nop:
-      /* No estamos en keyboard handler, simplemente retornar */
-      iret
+      iret;

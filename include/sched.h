@@ -25,7 +25,6 @@ struct keyboard_event {
 struct task_struct {
   int PID;			/* Process ID. This MUST be the first field of the struct. */
   int TID;          /* Thread ID. Único para cada thread. */
-  int in_kb_ev;     // alineado a 12 bits
   page_table_entry * dir_pages_baseAddr;
   int user_stack_base;  /* Página lógica base del slot de pila de usuario */
   struct list_head list;	/* Task struct enqueuing */
@@ -34,6 +33,8 @@ struct task_struct {
   int total_quantum;		/* Total quantum of the process */
   struct stats p_stats;		/* Process stats */
   struct keyboard_event* kb_ev;
+  int in_kb_ev;     // booleano que indica si esta en el keyboard_event
+  int user_eip;
 };
 
 struct tls {
@@ -70,9 +71,6 @@ void init_sched(void);
 void schedule(void);
 
 struct task_struct * current();
-
-// returns the position of the stack_base of the keyboard_event
-int* in_kb_event();  
 
 void task_switch(union task_union*t);
 void switch_stack(int * save_sp, int new_sp);

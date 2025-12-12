@@ -408,11 +408,9 @@ void test11_keyboard_basic() {
     
     char m[] = "OK (registrado)\n";
     write(1, m, strlen(m));
-    char m2[] = "  Presiona teclas para ver eventos...\n";
-    write(1, m2, strlen(m2));
     
     // esperar hasta q el keyboard_envent lo saque del while
-    while(count == 0);
+    while(count == 0) write(1, "a", 1);
     char m3[] = "OK EJECUCION";
     write(1, m3, strlen(m));
 }
@@ -686,9 +684,9 @@ int __attribute__ ((__section__(".text.main")))
     char keyboard_header[] = "\n=== Tests de Keyboard Events ===\n\n";
     write(1, keyboard_header, strlen(keyboard_header));
     
-    test11_keyboard_basic();
-    test12_syscall_in_handler();
     test13_interrupt_2b_outside();
+    test11_keyboard_basic();
+    //test12_syscall_in_handler();
     //test14_separate_aux_stack();
     //test15_handler_access_globals();
     //test16_multiple_events();

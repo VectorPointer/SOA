@@ -51,6 +51,7 @@ void keyboard_routine()
   char key = char_map[c & 0x7f];
   int pressed = !(c & 0x80);
 
+  if (current()->in_kb_ev) return;
   if (current()->kb_ev == NULL) return;
   
   /* Preparar TLS en pila auxiliar */
@@ -70,7 +71,7 @@ void keyboard_routine()
   params[-1] = pressed;
   params[-2] = (int)key;
   params[-3] = (int)current()->kb_ev->func;
-  params[-4] = 0x11;  /* return address fake */
+  params[-4] = 0;  /* return address fake */
   
   /* ESP de la pila auxiliar apunta a donde está el ret addr fake */
   unsigned long user_esp = (unsigned long)&params[-4];
@@ -118,31 +119,33 @@ void keyboard_routine()
   
   /* Preparar stack de kernel para saltar a keyboard_event_wrapper via iret */
   /* Construir el frame de iret en el kernel stack */
+
+  current()->register_esp = uc->stack[KERNEL_STACK_SIZE - 2];
+  current()->user_eip = uc->stack[KERNEL_STACK_SIZE - 5];
   
   uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;                              /* SS */
   uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;                               /* ESP */
   uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;                                  /* EFLAGS (IF=1) */
   uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;                              /* CS */
   uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)current()->kb_ev->wrapper; /* EIP */
-
-  /* Preparar para que RESTORE_ALL funcione correctamente */
-  /* Necesitamos valores dummy para los registros que RESTORE_ALL restaurará */
-  uc->stack[KERNEL_STACK_SIZE - 6] = 0;  /* %gs */
-  uc->stack[KERNEL_STACK_SIZE - 7] = 0;  /* %fs */
-  uc->stack[KERNEL_STACK_SIZE - 8] = __USER_DS;  /* %es */
-  uc->stack[KERNEL_STACK_SIZE - 9] = __USER_DS;  /* %ds */
-  uc->stack[KERNEL_STACK_SIZE - 10] = 0; /* %eax */
-  uc->stack[KERNEL_STACK_SIZE - 11] = 0; /* %ebp */
-  uc->stack[KERNEL_STACK_SIZE - 12] = 0; /* %edi */
-  uc->stack[KERNEL_STACK_SIZE - 13] = 0; /* %esi */
-  uc->stack[KERNEL_STACK_SIZE - 14] = __KERNEL_DS; /* %edx */
-  uc->stack[KERNEL_STACK_SIZE - 15] = 0; /* %ecx */
-  uc->stack[KERNEL_STACK_SIZE - 16] = 0; /* %ebx */
   
   /* Hacer que keyboard_handler retorne usando este nuevo stack */
   /* Modificamos register_esp para que apunte al inicio de RESTORE_ALL */
-  current()->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 16];
+//  current()->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 16];
   current()->in_kb_ev = 1;
+}
+
+void interrupt_2b_routine() {
+    if (current()->in_kb_ev == 0) return;
+    current()->in_kb_ev = 0;
+    union task_union *uc = (union task_union *)current();
+
+    uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS; /* SS */
+    uc->stack[KERNEL_STACK_SIZE - 2] = current()->register_esp;  /* ESP */
+    uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;     /* EFLAGS (IF=1) */
+    uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS; /* CS */
+    uc->stack[KERNEL_STACK_SIZE - 5] = current()->user_eip; /* EIP */
+    printc_xy(0, 0, (char)zeos_ticks);
 }
 
 extern unsigned long get_cr2();

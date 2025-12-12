@@ -262,10 +262,6 @@ struct task_struct* current()
   return (struct task_struct*)( ((unsigned int)&ret_value) & 0xfffff000);
 }
 
-int* in_kb_event() {
-    return &current()->in_kb_ev;
-}
-
 struct task_struct* list_head_to_task_struct(struct list_head *l)
 {
   return (struct task_struct*)((int)l&0xfffff000);
