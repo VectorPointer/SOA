@@ -411,7 +411,7 @@ void test11_keyboard_basic() {
     char m[] = "Presiona una tecla...\n";
     write(1, m, strlen(m));
     
-    while(key_event_count == 0); //write(1, "a", 1);
+    while(key_event_count == 0);
     
     char ok[] = "OK (evento recibido)\n";
     write(1, ok, strlen(ok));

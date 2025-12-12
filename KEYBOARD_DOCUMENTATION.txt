@@ -1,0 +1,494 @@
+================================================================================
+              DOCUMENTACIÓN DE KEYBOARD EVENTS EN ZeOS
+================================================================================
+
+Este documento describe la implementación del sistema de eventos de teclado
+en ZeOS, que permite ejecutar funciones de usuario en respuesta a eventos de
+teclado usando una pila auxiliar separada.
+
+================================================================================
+1. ESTRUCTURAS DE DATOS
+================================================================================
+
+1.1 keyboard_event (include/sched.h)
+------------------------------------
+Estructura que almacena la información del evento de teclado registrado:
+
+    struct keyboard_event {
+        int stack_base;        // Página base del slot de pila auxiliar
+        void (*wrapper)(void (*func)(char key, int pressed));  // Wrapper en user space
+        void (*func)(char key, int pressed);  // Función del usuario
+    };
+
+La estructura se almacena en una página dedicada del espacio de direcciones
+del proceso. El puntero `kb_ev` en task_struct apunta a esta estructura.
+
+1.2 Campos en task_struct (include/sched.h)
+-------------------------------------------
+Campos adicionales para soporte de keyboard events:
+
+    struct task_struct {
+        ...
+        struct keyboard_event* kb_ev;  // Puntero a estructura de evento
+        int in_kb_ev;                  // Flag: 1 si está ejecutando handler
+        int user_esp;                  // ESP guardado antes de entrar al handler
+        int user_eip;                  // EIP guardado antes de entrar al handler
+    };
+
+- `kb_ev`: NULL si no hay evento registrado, apunta a la estructura si hay uno
+- `in_kb_ev`: Protege contra reentrancia y anidamiento de eventos
+- `user_esp/user_eip`: Contexto original para restaurar con int 0x2b
+
+================================================================================
+2. SYSTEM CALL: sys_keyboard_event
+================================================================================
+
+2.1 Prototipo
+-------------
+    int sys_keyboard_event(void (*func)(char key, int pressed), 
+                          void (*keyboard_event_wrapper)(void (*func)(char key, int pressed)))
+
+2.2 Parámetros
+--------------
+- `func`: Función del usuario que será llamada cuando ocurra un evento de teclado
+- `keyboard_event_wrapper`: Wrapper que ejecutará `func` y luego int 0x2b
+
+2.3 Funcionamiento
+------------------
+
+1. Validaciones iniciales:
+   - Si `current()->in_kb_ev == 1`: retorna -EINPROGRESS (no anidar eventos)
+   - Si `func == NULL`: retorna -EINVAL (función obligatoria)
+
+2. Si es la primera llamada (kb_ev == NULL):
+   a) Buscar espacio para la estructura keyboard_event (1 página):
+      * kb_ev_base = search_free_page(PT, 1)
+      * Alocar 1 frame y mapearlo en kb_ev_base
+   
+   b) Buscar espacio para pila auxiliar (STACK_SLOT_PAGES páginas alineadas):
+      * aux_stack_base = search_free_page(PT, STACK_SLOT_PAGES)
+      * Si no hay espacio, liberar el frame de kb_ev y retornar -ENOMEM
+   
+   c) Alocar STACK_INITIAL_PAGES frames para la pila auxiliar:
+      * Alocar cada frame con alloc_frame()
+      * Mapear en el tope del slot: aux_stack_base + STACK_SLOT_PAGES - 1 - i
+      * Si falla alguna alocación, liberar todo y retornar -ENOMEM
+   
+   d) Configurar el puntero kb_ev:
+      * current()->kb_ev = (struct keyboard_event*)(kb_ev_base << 12)
+      * current()->kb_ev->stack_base = aux_stack_base
+
+3. Registrar la función y el wrapper:
+   - current()->kb_ev->func = func
+   - current()->kb_ev->wrapper = keyboard_event_wrapper
+
+4. Retornar 0 (éxito)
+
+Nota: Las llamadas subsiguientes a KeyboardEvent() solo actualizan func y wrapper,
+      reutilizando la pila auxiliar ya alocada.
+
+================================================================================
+3. INTERRUPCIÓN DE TECLADO: keyboard_routine
+================================================================================
+
+3.1 Ubicación
+-------------
+Archivo: [`interrupt.c`](interrupt.c)
+
+3.2 Funcionamiento
+------------------
+
+void keyboard_routine() {
+    unsigned char c = inb(0x60);  // Leer scancode del teclado
+    
+    char key = char_map[c & 0x7f];  // Convertir a carácter
+    int pressed = !(c & 0x80);       // 1 = presionado, 0 = liberado
+
+    // Validaciones
+    if (current()->in_kb_ev) return;  // Ya estamos en un handler, ignorar
+    if (current()->kb_ev == NULL) return;  // No hay handler registrado
+    
+    current()->in_kb_ev = 1;  // Marcar que estamos entrando al handler
+    
+    /* Obtener union task_union para acceder al kernel stack */
+    union task_union *uc = (union task_union*)current();
+    
+    /* GUARDAR CONTEXTO ORIGINAL (antes de modificar el stack frame) */
+    current()->user_esp = uc->stack[KERNEL_STACK_SIZE - 2];  // ESP original
+    current()->user_eip = uc->stack[KERNEL_STACK_SIZE - 5];  // EIP original
+    
+    /* Preparar TLS en pila auxiliar */
+    unsigned long tls_addr = ((current()->kb_ev->stack_base + STACK_SLOT_PAGES) << 12) 
+                             - sizeof(struct tls);
+    struct tls *tls_ptr = (struct tls*)tls_addr;
+    tls_ptr->errno = 0;  // Inicializar errno de la pila auxiliar
+
+    /* Preparar parámetros para keyboard_event_wrapper */
+    int *params = (int *)tls_ptr;
+    
+    params[-1] = pressed;                           // Tercer parámetro
+    params[-2] = (int)key;                          // Segundo parámetro
+    params[-3] = (int)current()->kb_ev->func;       // Primer parámetro
+    params[-4] = 0x12345;                           // Fake ebp
+    
+    int user_esp = (int)&params[-4];  // ESP apunta al fake ebp
+    
+    /* MODIFICAR EL STACK FRAME PARA SALTAR AL WRAPPER */
+    uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;                           // SS
+    uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;                            // ESP
+    uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;                               // EFLAGS (IF=1)
+    uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;                           // CS
+    uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)current()->kb_ev->wrapper;  // EIP
+}
+
+3.3 Flujo de ejecución
+----------------------
+
+1. Se produce una interrupción de teclado (IRQ 1, vector 33)
+2. keyboard_handler (entry.S) guarda contexto completo (SAVE_ALL)
+3. keyboard_routine modifica el stack frame guardado
+4. Al hacer RESTORE_ALL + iret, el CPU salta a keyboard_event_wrapper
+5. keyboard_event_wrapper ejecuta la función del usuario
+6. keyboard_event_wrapper ejecuta int 0x2b para retornar
+
+Layout del stack auxiliar al entrar al wrapper:
+
+    +------------------------+ <- Tope del slot (stack_base + STACK_SLOT_PAGES)
+    | struct tls {           |
+    |   int errno = 0;       | <- offset -4 desde tope
+    | }                      |
+    +------------------------+
+    | int pressed            | <- params[-1]
+    +------------------------+
+    | char key               | <- params[-2]
+    +------------------------+
+    | func pointer           | <- params[-3]
+    +------------------------+
+    | 0x12345 (fake ebp)     | <- ESP apunta aquí (params[-4])
+    +------------------------+
+    |                        |
+    |   Espacio de pila      | <- Crece hacia abajo
+    |   (STACK_INITIAL_PAGES)| <- Puede expandirse con page faults
+    |                        |
+    +------------------------+
+
+================================================================================
+4. INTERRUPCIÓN 0x2b: interrupt_2b_routine
+================================================================================
+
+4.1 Propósito
+-------------
+Restaurar el contexto original del proceso después de ejecutar el handler
+de teclado. Solo tiene efecto si in_kb_ev == 1.
+
+4.2 Implementación (interrupt.c)
+---------------------------------
+
+void interrupt_2b_routine() {
+    if (current()->in_kb_ev == 0) return;  // No estamos en handler, ignorar
+    
+    current()->in_kb_ev = 0;  // Marcar salida del handler
+    
+    union task_union *uc = (union task_union *)current();
+
+    /* RESTAURAR STACK FRAME ORIGINAL */
+    uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;              // SS
+    uc->stack[KERNEL_STACK_SIZE - 2] = current()->user_esp;    // ESP original
+    uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;                  // EFLAGS (IF=1)
+    uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;              // CS
+    uc->stack[KERNEL_STACK_SIZE - 5] = current()->user_eip;    // EIP original
+}
+
+4.3 Handler de entrada (entry.S)
+---------------------------------
+
+ENTRY(interrupt_2b_handler)
+    SAVE_ALL                    // Guardar contexto completo
+    pushl %eax
+    call user_to_system         // Actualizar estadísticas
+    popl %eax
+    EOI                         // End Of Interrupt (si usa IRQ)
+    call interrupt_2b_routine   // Restaurar contexto original
+    pushl %eax
+    call system_to_user         // Actualizar estadísticas
+    popl %eax
+    RESTORE_ALL                 // Restaurar registros
+    iret                        // Retornar a modo usuario
+
+4.4 Configuración de la IDT
+----------------------------
+En [`setIdt()`](interrupt.c):
+
+    setInterruptHandler(0x2b, interrupt_2b_handler, 3);
+
+- Vector 0x2b (decimal 43)
+- DPL = 3: accesible desde modo usuario
+
+================================================================================
+5. WRAPPER DE USUARIO
+================================================================================
+
+5.1 keyboard_event_wrapper (libc.c)
+------------------------------------
+
+void keyboard_event_wrapper(void (*func)(char key, int pressed), 
+                            char key, 
+                            int pressed) {
+    func(key, pressed);  // Ejecutar función del usuario
+    interrupt_2b();      // Retornar al contexto original
+}
+
+Este wrapper garantiza que siempre se ejecute int 0x2b después del handler,
+incluso si el usuario no lo llama explícitamente.
+
+5.2 KeyboardEvent (user-utils.S)
+---------------------------------
+
+ENTRY(KeyboardEvent)
+    pushl %ebp
+    movl %esp, %ebp
+    pushl %ebx
+    movl $16, %eax                      // Syscall number
+    movl 0x8(%ebp), %ebx                // func
+    movl $keyboard_event_wrapper, %ecx  // wrapper
+    call syscall_sysenter
+    popl %ebx
+    test %eax, %eax
+    js nok                              // Si error, guardar errno
+    popl %ebp
+    ret
+
+5.3 interrupt_2b (user-utils.S)
+--------------------------------
+
+ENTRY(interrupt_2b)
+    int $0x2b  // Ejecutar interrupción 0x2b
+    ret
+
+Función auxiliar para que el wrapper pueda ejecutar int 0x2b.
+
+================================================================================
+6. CRECIMIENTO DINÁMICO DE PILA AUXILIAR
+================================================================================
+
+6.1 Page Fault Handler (interrupt.c)
+-------------------------------------
+
+El page fault handler detecta y maneja fallos en la pila auxiliar:
+
+void pagefault_routine(void) {
+    unsigned long fault_addr = get_cr2();
+    unsigned int fault_page = fault_addr >> 12;
+    page_table_entry *PT = get_PT(current());
+    
+    // ... código para pila normal del thread ...
+    
+    /* Verificar si el fault está en la pila auxiliar de keyboard event */
+    if (current()->in_kb_ev) {
+        int kb_stack_base = current()->kb_ev->stack_base;
+        int kb_stack_top = kb_stack_base + STACK_SLOT_PAGES;
+        
+        if (fault_page >= kb_stack_base && fault_page < kb_stack_top) {
+            if (PT[fault_page].bits.present == 0) {
+                int new_frame = alloc_frame();
+                if (new_frame != -1) {
+                    set_ss_pag(PT, fault_page, new_frame);
+                    return;  // Page fault resuelto
+                }
+            }
+        }
+    }
+    
+    // Page fault no recuperable
+    printk("Page Fault Exception at address 0x...");
+    while(1);
+}
+
+Funcionamiento:
+1. Solo verifica pila auxiliar si in_kb_ev == 1
+2. Comprueba si el fault_page está en el slot de la pila auxiliar
+3. Si la página no está presente, aloca un frame y la mapea
+4. Si no se puede resolver, entra en bucle infinito
+
+6.2 Ventajas
+------------
+- Pila auxiliar comienza con solo STACK_INITIAL_PAGES (2 páginas = 8KB)
+- Puede crecer hasta STACK_SLOT_PAGES (8 páginas = 32KB)
+- Ahorro de memoria para handlers simples
+- Mismo mecanismo que las pilas de threads
+
+================================================================================
+7. PROTECCIÓN Y VALIDACIONES
+================================================================================
+
+7.1 Protección contra reentrancia
+----------------------------------
+Si current()->in_kb_ev == 1:
+- keyboard_routine retorna inmediatamente (ignora evento)
+- sys_keyboard_event retorna -EINPROGRESS
+- Todas las syscalls retornan -EINPROGRESS
+
+Esto previene:
+- Anidamiento de handlers de teclado
+- Deadlocks y corrupción de estado
+- Syscalls desde dentro del handler (salvo interrupt_2b)
+
+7.2 Protección de int 0x2b fuera de handler
+--------------------------------------------
+Si current()->in_kb_ev == 0:
+- interrupt_2b_routine retorna inmediatamente sin hacer nada
+- No afecta el estado del proceso
+
+7.3 Validación de puntero NULL
+-------------------------------
+En sys_keyboard_event:
+- Si func == NULL, retorna -EINVAL
+- Previene handlers inválidos
+
+7.4 Acceso a memoria en access_ok
+----------------------------------
+La función [`access_ok()`](utils.c) valida acceso a:
+- Región de código/datos del proceso
+- Pila normal del thread actual (si user_stack_base >= 0)
+- NO valida pila auxiliar explícitamente
+
+Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
+      compartida del proceso (variables globales, heap, etc.).
+
+================================================================================
+8. FLUJO COMPLETO DE EJECUCIÓN
+================================================================================
+
+8.1 Registro del handler
+-------------------------
+
+1. Usuario llama KeyboardEvent(my_handler)
+2. user-utils.S configura registros y ejecuta syscall 16
+3. sys_keyboard_event():
+   - Primera vez: aloca estructura kb_ev + pila auxiliar
+   - Subsiguientes: actualiza func y wrapper
+4. Retorna 0 (éxito) o código de error
+
+8.2 Ocurrencia de evento de teclado
+------------------------------------
+
+1. Usuario presiona/suelta tecla
+2. Teclado genera IRQ 1 (vector 33)
+3. CPU salta a keyboard_handler (entry.S):
+   - SAVE_ALL guarda contexto completo
+   - EOI confirma interrupción
+   - Llama a keyboard_routine()
+
+4. keyboard_routine (interrupt.c):
+   - Valida: in_kb_ev == 0 y kb_ev != NULL
+   - Marca in_kb_ev = 1
+   - Guarda user_esp y user_eip originales
+   - Prepara pila auxiliar con TLS y parámetros
+   - Modifica stack frame para saltar a keyboard_event_wrapper
+
+5. RESTORE_ALL + iret saltan a modo usuario (keyboard_event_wrapper)
+
+6. keyboard_event_wrapper (libc.c):
+   - Ejecuta my_handler(key, pressed)
+   - Ejecuta interrupt_2b()
+
+7. int 0x2b -> interrupt_2b_handler (entry.S):
+   - SAVE_ALL guarda contexto del wrapper
+   - Llama a interrupt_2b_routine()
+
+8. interrupt_2b_routine (interrupt.c):
+   - Verifica in_kb_ev == 1
+   - Marca in_kb_ev = 0
+   - Restaura user_esp y user_eip originales en stack frame
+
+9. RESTORE_ALL + iret retornan a ejecución normal del proceso
+
+8.3 Diagrama de flujo
+---------------------
+
+    Ejecución normal del proceso
+              |
+              v
+    [Evento de teclado - IRQ 1]
+              |
+              v
+    keyboard_handler (SAVE_ALL)
+              |
+              v
+    keyboard_routine
+    - Guarda ESP/EIP originales
+    - Prepara pila auxiliar
+    - Modifica stack frame
+              |
+              v
+    RESTORE_ALL + iret
+              |
+              v
+    keyboard_event_wrapper (pila auxiliar)
+              |
+              v
+    my_handler(key, pressed) (pila auxiliar)
+              |
+              v
+    interrupt_2b()
+              |
+              v
+    interrupt_2b_handler (SAVE_ALL)
+              |
+              v
+    interrupt_2b_routine
+    - Restaura ESP/EIP originales
+    - Marca in_kb_ev = 0
+              |
+              v
+    RESTORE_ALL + iret
+              |
+              v
+    Ejecución normal del proceso (continúa)
+
+================================================================================
+9. GESTIÓN DE MEMORIA
+================================================================================
+
+9.1 Recursos alocados por proceso
+----------------------------------
+Por cada proceso que registra un keyboard event:
+- 1 frame para struct keyboard_event
+- STACK_INITIAL_PAGES frames para pila auxiliar (inicialmente 2)
+- Hasta STACK_SLOT_PAGES páginas en total (máximo 8)
+
+9.2 Liberación de recursos
+---------------------------
+Los recursos se liberan automáticamente cuando el proceso termina:
+
+En sys_exit() (sys.c):
+```c
+/* Terminate all threads of this process: free their user stacks */
+for (i = 0; i < NR_TASKS; i++) {
+    struct task_struct *t = &task[i].task;
+    if (t->PID != pid) continue;
+
+    /* Free user stack pages for this thread (if any) */
+    if (t->user_stack_base >= 0) {
+        // ... libera pila normal ...
+    }
+    
+    /* Free keyboard event stack (if any) */
+    if (t->kb_ev != NULL) {
+        int kb_base = t->kb_ev->stack_base;
+        for (page = 0; page < STACK_SLOT_PAGES; page++) {
+            int logical = kb_base + page;
+            if (process_PT[logical].bits.present) {
+                free_frame(get_frame(process_PT, logical));
+                del_ss_pag(process_PT, logical);
+            }
+        }
+        
+        /* Free struct keyboard_event page */
+        int kb_ev_page = ((unsigned long)t->kb_ev) >> 12;
+        if (process_PT[kb_ev_page].bits.present) {
+            free_frame(get_frame(process_PT, kb_ev_page));
+            del_ss_pag(process_PT, kb_ev_page);
+        }
+    }
+}
