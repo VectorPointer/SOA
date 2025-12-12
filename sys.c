@@ -482,20 +482,26 @@ int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_even
 
         set_ss_pag(PT, kb_ev_base, frame);
         
-        // Ahora podemos asignar el puntero
-
         // Asignar memoria a la pila auxiliar (STACK_INITIAL_PAGES páginas)
         int aux_stack_base = search_free_page(PT, STACK_SLOT_PAGES);
-        if (aux_stack_base < 0) return -ENOMEM;
+        if (aux_stack_base < 0) {
+            // Liberar el frame del struct antes de retornar error
+            del_ss_pag(PT, kb_ev_base);
+            free_frame(frame);
+            return -ENOMEM;
+        }
         
         int frames[STACK_INITIAL_PAGES];
         int i;
         for (i = 0; i < STACK_INITIAL_PAGES; i++) {
             frames[i] = alloc_frame();
             if (frames[i] == -1) {
-                // Liberar frames ya alocados
+                // Liberar frames ya alocados de la pila auxiliar
                 int j;
                 for (j = 0; j < i; j++) free_frame(frames[j]);
+                // Liberar también el frame del struct
+                del_ss_pag(PT, kb_ev_base);
+                free_frame(frame);
                 return -ENOMEM;
             }
         }

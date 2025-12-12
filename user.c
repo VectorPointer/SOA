@@ -388,11 +388,13 @@ void test10_sys_exit_kills_threads() {
 }
 
 // TEST 11: KeyboardEvent básico - registrar handler
-int count = 0;
+
+volatile int key_event_count = 0;
+volatile char last_key = 0;
 
 void test11_keyboard_handler(char key, int pressed) {
-    ++count;
-    // IMPORTANTE: Debe terminar con interrupt_2b()
+    last_key = key;
+    key_event_count++;
 }
 
 void test11_keyboard_basic() {
@@ -406,33 +408,41 @@ void test11_keyboard_basic() {
         return;
     }
     
-    char m[] = "OK (registrado)\n";
+    char m[] = "Presiona una tecla...\n";
     write(1, m, strlen(m));
     
-    // esperar hasta q el keyboard_envent lo saque del while
-    while(count == 0) write(1, "a", 1);
-    char m3[] = "OK EJECUCION";
-    write(1, m3, strlen(m));
+    while(key_event_count == 0); //write(1, "a", 1);
+    
+    char ok[] = "OK (evento recibido)\n";
+    write(1, ok, strlen(ok));
 }
 
-// TEST 12: Syscalls dentro de handler deben retornar EINPROGRESS
-volatile int syscall_errno_in_handler = 0;
+// TEST 12: Pila auxiliar separada de pila normal
+volatile int handler_ran = 0;
 
 void test12_keyboard_handler(char key, int pressed) {
-    // Intentar hacer un write dentro del handler
-    char msg[] = "X";
-    write(1, msg, 1);  // Ignoramos el retorno, solo nos interesa errno
+    // Usar pila del handler
+    volatile char handler_local[512];
+    int i;
+    for (i = 0; i < 512; i++) handler_local[i] = 0xBB;
     
-    // Guardar errno (debe ser EINPROGRESS)
-    syscall_errno_in_handler = errno;
-    
+    // Verificar escritura
+    for (i = 0; i < 512; i++) {
+        if (handler_local[i] != (char)0xBB) return;
+    }
+    handler_ran = 1;
 }
 
-void test12_syscall_in_handler() {
-    char msg[] = "TEST 12: Syscalls en handler -> EINPROGRESS... ";
+void test12_separate_aux_stack() {
+    char msg[] = "TEST 12: Pila auxiliar separada... ";
     write(1, msg, strlen(msg));
     
-    syscall_errno_in_handler = 0;
+    // Poner algo en la pila principal
+    volatile char main_local[512];
+    int i;
+    for (i = 0; i < 512; i++) main_local[i] = 0xCC;
+    
+    handler_ran = 0;
     
     int ret = KeyboardEvent(test12_keyboard_handler);
     if (ret < 0) {
@@ -443,14 +453,17 @@ void test12_syscall_in_handler() {
     
     char m[] = "Presiona una tecla...\n";
     write(1, m, strlen(m));
+    while (handler_ran == 0);
     
-    // Esperar evento
-    int i;
-    for (i = 0; i < 5000 && syscall_errno_in_handler == 0; i++) yield();
+    // Verificar que la pila principal no se corrompió
+    int ok = 1;
+    for (i = 0; i < 512; i++) {
+        if (main_local[i] != (char)0xCC) ok = 0;
+    }
     
-    if (syscall_errno_in_handler == 115) {  // EINPROGRESS = 115
-        char ok[] = "OK (errno=EINPROGRESS)\n";
-        write(1, ok, strlen(ok));
+    if (ok) {
+        char ok_msg[] = "OK (pilas separadas)\n";
+        write(1, ok_msg, strlen(ok_msg));
     } else {
         char f[] = "FAIL\n";
         write(1, f, strlen(f));
@@ -462,204 +475,24 @@ void test13_interrupt_2b_outside() {
     char msg[] = "TEST 13: int 0x2b fuera de handler... ";
     write(1, msg, strlen(msg));
     
-    // Llamar a interrupt_2b cuando NO estamos en un keyboard event
     interrupt_2b();
     
-    // Si llegamos aquí, significa que no crasheó y retornó normalmente
     char ok[] = "OK (no crash)\n";
     write(1, ok, strlen(ok));
 }
 
-// TEST 14: Pila auxiliar separada de pila normal
-volatile int handler_stack_value = 0;
-volatile int main_stack_value = 0;
-
-void test14_keyboard_handler(char key, int pressed) {
-    // Poner algo en la pila del handler
-    volatile char handler_local[256];
-    int i;
-    for (i = 0; i < 256; i++) handler_local[i] = 0xBB;
-    
-    // Verificar que se escribió correctamente
-    int ok = 1;
-    for (i = 0; i < 256; i++) {
-        if (handler_local[i] != (char)0xBB) ok = 0;
-    }
-    handler_stack_value = ok;
-    
-}
-
-void test14_separate_aux_stack() {
-    char msg[] = "TEST 14: Pila auxiliar separada... ";
-    write(1, msg, strlen(msg));
-    
-    // Poner algo en la pila principal
-    volatile char main_local[256];
-    int i;
-    for (i = 0; i < 256; i++) main_local[i] = 0xCC;
-    
-    handler_stack_value = 0;
-    main_stack_value = 0;
-    
-    int ret = KeyboardEvent(test14_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona una tecla...\n";
-    write(1, m, strlen(m));
-    
-    // Esperar evento
-    for (i = 0; i < 5000 && handler_stack_value == 0; i++) yield();
-    
-    // Verificar que la pila principal no se corrompió
-    int ok = 1;
-    for (i = 0; i < 256; i++) {
-        if (main_local[i] != (char)0xCC) ok = 0;
-    }
-    main_stack_value = ok;
-    
-    if (handler_stack_value == 1 && main_stack_value == 1) {
-        char ok_msg[] = "OK (pilas separadas)\n";
-        write(1, ok_msg, strlen(ok_msg));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 15: Handler puede acceder a variables globales
-volatile int global_test_value = 0;
-
-void test15_keyboard_handler(char key, int pressed) {
-    global_test_value = 777;
-}
-
-void test15_handler_access_globals() {
-    char msg[] = "TEST 15: Handler accede globales... ";
-    write(1, msg, strlen(msg));
-    
-    global_test_value = 0;
-    
-    int ret = KeyboardEvent(test15_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona una tecla...\n";
-    write(1, m, strlen(m));
-    
-    // Esperar evento
-    int i;
-    for (i = 0; i < 5000 && global_test_value == 0; i++) yield();
-    
-    if (global_test_value == 777) {
-        char ok[] = "OK (valor=777)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 16: Múltiples eventos consecutivos
-volatile int event_sequence[5] = {0, 0, 0, 0, 0};
-volatile int event_index = 0;
-
-void test16_keyboard_handler(char key, int pressed) {
-    if (event_index < 5) {
-        event_sequence[event_index] = (int)key;
-        event_index++;
-    }
-}
-
-void test16_multiple_events() {
-    char msg[] = "TEST 16: Multiples eventos consecutivos... ";
-    write(1, msg, strlen(msg));
-    
-    int i;
-    for (i = 0; i < 5; i++) event_sequence[i] = 0;
-    event_index = 0;
-    
-    int ret = KeyboardEvent(test16_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona 5 teclas...\n";
-    write(1, m, strlen(m));
-    
-    // Esperar 5 eventos
-    for (i = 0; i < 10000 && event_index < 5; i++) yield();
-    
-    if (event_index == 5) {
-        char ok[] = "OK (5 eventos recibidos)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 17: Errno independiente en handler
-volatile int handler_errno = 0;
-volatile int main_errno_test17 = 0;
-
-void test17_keyboard_handler(char key, int pressed) {
-    errno = 555;
-    handler_errno = errno;
-}
-
-void test17_errno_in_handler() {
-    char msg[] = "TEST 17: Errno en handler independiente... ";
-    write(1, msg, strlen(msg));
-    
-    errno = 999;
-    handler_errno = 0;
-    
-    int ret = KeyboardEvent(test17_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona una tecla...\n";
-    write(1, m, strlen(m));
-    
-    // Esperar evento
-    int i;
-    for (i = 0; i < 5000 && handler_errno == 0; i++) yield();
-    
-    main_errno_test17 = errno;  // Debe seguir siendo 999
-    
-    if (handler_errno == 555 && main_errno_test17 == 999) {
-        char ok[] = "OK (handler=555, main=999)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 18: KeyboardEvent con NULL debe fallar
-void test18_null_handler() {
-    char msg[] = "TEST 18: KeyboardEvent(NULL) debe fallar... ";
+// TEST 14: KeyboardEvent con NULL debe fallar
+void test14_null_handler() {
+    char msg[] = "TEST 14: KeyboardEvent(NULL)... ";
     write(1, msg, strlen(msg));
     
     int ret = KeyboardEvent(NULL);
     
     if (ret < 0) {
-        char ok[] = "OK (error)\n";
+        char ok[] = "OK (rechazado)\n";
         write(1, ok, strlen(ok));
     } else {
-        char f[] = "FAIL (acepto NULL)\n";
+        char f[] = "FAIL\n";
         write(1, f, strlen(f));
     }
 }
@@ -684,14 +517,10 @@ int __attribute__ ((__section__(".text.main")))
     char keyboard_header[] = "\n=== Tests de Keyboard Events ===\n\n";
     write(1, keyboard_header, strlen(keyboard_header));
     
-    test13_interrupt_2b_outside();
     test11_keyboard_basic();
-    //test12_syscall_in_handler();
-    //test14_separate_aux_stack();
-    //test15_handler_access_globals();
-    //test16_multiple_events();
-    //test17_errno_in_handler();
-    //test18_null_handler();
+    test13_interrupt_2b_outside();
+    test14_null_handler();
+    test12_separate_aux_stack();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

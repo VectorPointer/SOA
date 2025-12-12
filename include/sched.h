@@ -34,7 +34,8 @@ struct task_struct {
   struct stats p_stats;		/* Process stats */
   struct keyboard_event* kb_ev;
   int in_kb_ev;     // booleano que indica si esta en el keyboard_event
-  int user_eip;
+  int user_esp;
+  int user_eip;     // eip que sobreescribimos en keyboard_routine
 };
 
 struct tls {

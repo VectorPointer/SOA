@@ -47,12 +47,19 @@ void keyboard_routine()
 {
   unsigned char c = inb(0x60);
   
-  // Si hay un handler registrado y no estamos ya en un keyboard event
   char key = char_map[c & 0x7f];
   int pressed = !(c & 0x80);
 
   if (current()->in_kb_ev) return;
   if (current()->kb_ev == NULL) return;
+  current()->in_kb_ev = 1;
+  
+  /* Obtener union task_union del proceso actual para acceder a su kernel stack */
+  union task_union *uc = (union task_union*)current();
+  
+  /* GUARDAR CONTEXTO ORIGINAL ANTES DE MODIFICARLO */
+  current()->user_esp = uc->stack[KERNEL_STACK_SIZE - 2];
+  current()->user_eip = uc->stack[KERNEL_STACK_SIZE - 5];
   
   /* Preparar TLS en pila auxiliar */
   unsigned long tls_addr = ((current()->kb_ev->stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls);
@@ -61,78 +68,19 @@ void keyboard_routine()
 
   int *params = (int *)tls_ptr;
   
-  /* Stack layout (creciendo hacia abajo desde TLS):
-   * TLS
-   * [pressed]     <- params[-1]
-   * [key]         <- params[-2]
-   * [func]        <- params[-3]
-   * [ret addr=0]  <- params[-4]  (fake, wrapper hará int 0x2b)
-   */
   params[-1] = pressed;
   params[-2] = (int)key;
   params[-3] = (int)current()->kb_ev->func;
-  params[-4] = 0;  /* return address fake */
+  params[-4] = 0x12345;   // Fake ebp
   
-  /* ESP de la pila auxiliar apunta a donde está el ret addr fake */
-  unsigned long user_esp = (unsigned long)&params[-4];
-
-  /* Obtener union task_union del proceso actual para acceder a su kernel stack */
-  union task_union *uc = (union task_union*)current();
+  int user_esp = (int)&params[-4];
   
-  /* El contexto guardado por SAVE_ALL está en el kernel stack.
-   * keyboard_handler hace: SAVE_ALL, pushl %eax, call user_to_system, 
-   * popl %eax, EOI, call keyboard_routine
-   * 
-   * Cuando llegamos aquí, el stack frame de SAVE_ALL está intacto
-   * pero está "escondido" por los push/pop y el call a keyboard_routine.
-   * 
-   * La forma correcta es modificar directamente los valores que RESTORE_ALL
-   * y posteriormente iret usarán. Estos están en posiciones fijas desde
-   * el tope del kernel stack del proceso actual.
-   * 
-   * Estrategia: calcular la dirección base del contexto guardado usando
-   * la estructura del stack conocida.
-   */
-  
-  /* El kernel stack de este proceso está en uc->stack[0..KERNEL_STACK_SIZE-1]
-   * Después de la interrupción y SAVE_ALL, el contexto está guardado.
-   * 
-   * keyboard_handler:
-   *   SAVE_ALL -> guarda registros en stack
-   *   pushl %eax
-   *   call user_to_system
-   *   popl %eax
-   *   EOI
-   *   call keyboard_routine  <- estamos aquí
-   * 
-   * La posición actual del ESP es:
-   * stack[KERNEL_STACK_SIZE - (tamaño_contexto_guardado + overhead)]
-   * 
-   * Pero es más seguro reconstruir el iret frame directamente en una
-   * posición conocida del stack y hacer que keyboard_handler lo use.
-   */
-  
-  /* SOLUCIÓN: Modificar el register_esp del proceso para que apunte
-   * a un nuevo contexto que saltará a keyboard_event_wrapper.
-   * Esto es similar a lo que hace ret_from_fork o thread_create.
-   */
-  
-  /* Preparar stack de kernel para saltar a keyboard_event_wrapper via iret */
-  /* Construir el frame de iret en el kernel stack */
-
-  current()->register_esp = uc->stack[KERNEL_STACK_SIZE - 2];
-  current()->user_eip = uc->stack[KERNEL_STACK_SIZE - 5];
-  
-  uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;                              /* SS */
-  uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;                               /* ESP */
-  uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;                                  /* EFLAGS (IF=1) */
-  uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;                              /* CS */
-  uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)current()->kb_ev->wrapper; /* EIP */
-  
-  /* Hacer que keyboard_handler retorne usando este nuevo stack */
-  /* Modificamos register_esp para que apunte al inicio de RESTORE_ALL */
-//  current()->register_esp = (unsigned long)&uc->stack[KERNEL_STACK_SIZE - 16];
-  current()->in_kb_ev = 1;
+  /* MODIFICAR EL STACK FRAME PARA SALTAR AL WRAPPER */
+  uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;
+  uc->stack[KERNEL_STACK_SIZE - 2] = user_esp;
+  uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;
+  uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS;
+  uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)current()->kb_ev->wrapper;
 }
 
 void interrupt_2b_routine() {
@@ -141,11 +89,10 @@ void interrupt_2b_routine() {
     union task_union *uc = (union task_union *)current();
 
     uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS; /* SS */
-    uc->stack[KERNEL_STACK_SIZE - 2] = current()->register_esp;  /* ESP */
+    uc->stack[KERNEL_STACK_SIZE - 2] = current()->user_esp;  /* ESP */
     uc->stack[KERNEL_STACK_SIZE - 3] = 0x200;     /* EFLAGS (IF=1) */
     uc->stack[KERNEL_STACK_SIZE - 4] = __USER_CS; /* CS */
     uc->stack[KERNEL_STACK_SIZE - 5] = current()->user_eip; /* EIP */
-    printc_xy(0, 0, (char)zeos_ticks);
 }
 
 extern unsigned long get_cr2();
