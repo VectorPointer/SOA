@@ -497,6 +497,42 @@ void test14_null_handler() {
     }
 }
 
+// TEST 15: Write desde handler debe fallar
+volatile int write_in_handler_failed = 0;
+
+void test15_keyboard_handler(char key, int pressed) {
+    char msg[] = "handler intenta write\n";
+    int ret = write(1, msg, strlen(msg));
+    
+    if (ret < 0) {
+        write_in_handler_failed = 1;  // OK, write rechazado
+    } else {
+        write_in_handler_failed = 0;  // FAIL, write permitido
+    }
+}
+
+void test15_write_in_handler() {
+    char msg[] = "TEST 15: Write en handler prohibido... ";
+    write(1, msg, strlen(msg));
+    
+    write_in_handler_failed = 0;
+    
+    int ret = KeyboardEvent(test15_keyboard_handler);
+    if (ret < 0) {
+        char f[] = "FAIL (registro)\n";
+        write(1, f, strlen(f));
+        return;
+    }
+    
+    char m[] = "Presiona una tecla...\n";
+    write(1, m, strlen(m));
+    
+    while (write_in_handler_failed == 0);
+    
+    char ok[] = "OK (write rechazado)\n";
+    write(1, ok, strlen(ok));
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -521,6 +557,7 @@ int __attribute__ ((__section__(".text.main")))
     test13_interrupt_2b_outside();
     test14_null_handler();
     test12_separate_aux_stack();
+    test15_write_in_handler();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

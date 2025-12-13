@@ -18,10 +18,14 @@ Estructura que almacena la información del evento de teclado registrado:
         int stack_base;        // Página base del slot de pila auxiliar
         void (*wrapper)(void (*func)(char key, int pressed));  // Wrapper en user space
         void (*func)(char key, int pressed);  // Función del usuario
+        unsigned long saved_regs[11];  // Registros salvados: gs, fs, es, ds, eax, ebp, edi, esi, edx, ecx, ebx
     };
 
 La estructura se almacena en una página dedicada del espacio de direcciones
 del proceso. El puntero `kb_ev` en task_struct apunta a esta estructura.
+
+El array `saved_regs` guarda los 11 registros que SAVE_ALL coloca en el stack
+(desde la posición KERNEL_STACK_SIZE-6 hasta KERNEL_STACK_SIZE-16).
 
 1.2 Campos en task_struct (include/sched.h)
 -------------------------------------------
@@ -93,9 +97,35 @@ Nota: Las llamadas subsiguientes a KeyboardEvent() solo actualizan func y wrappe
 
 3.1 Ubicación
 -------------
-Archivo: [`interrupt.c`](interrupt.c)
+Archivo: interrupt.c
 
-3.2 Funcionamiento
+3.2 Guardado de Contexto
+------------------------
+
+El contexto del proceso se guarda en dos lugares:
+
+1. **Registros de propósito general** (11 registros):
+   Guardados en `kb_ev->saved_regs[]` desde el kernel stack:
+   - saved_regs[0] = gs  (stack[KERNEL_STACK_SIZE - 6])
+   - saved_regs[1] = fs  (stack[KERNEL_STACK_SIZE - 7])
+   - saved_regs[2] = es  (stack[KERNEL_STACK_SIZE - 8])
+   - saved_regs[3] = ds  (stack[KERNEL_STACK_SIZE - 9])
+   - saved_regs[4] = eax (stack[KERNEL_STACK_SIZE - 10])
+   - saved_regs[5] = ebp (stack[KERNEL_STACK_SIZE - 11])
+   - saved_regs[6] = edi (stack[KERNEL_STACK_SIZE - 12])
+   - saved_regs[7] = esi (stack[KERNEL_STACK_SIZE - 13])
+   - saved_regs[8] = edx (stack[KERNEL_STACK_SIZE - 14])
+   - saved_regs[9] = ecx (stack[KERNEL_STACK_SIZE - 15])
+   - saved_regs[10] = ebx (stack[KERNEL_STACK_SIZE - 16])
+
+2. **Contexto de ejecución** (ESP/EIP):
+   - user_esp = stack[KERNEL_STACK_SIZE - 2]  (ESP original)
+   - user_eip = stack[KERNEL_STACK_SIZE - 5]  (EIP original)
+
+Este guardado permite que el handler de teclado pueda modificar libremente
+todos los registros sin afectar el estado del proceso interrumpido.
+
+3.3 Funcionamiento
 ------------------
 
 void keyboard_routine() {
@@ -116,6 +146,12 @@ void keyboard_routine() {
     /* GUARDAR CONTEXTO ORIGINAL (antes de modificar el stack frame) */
     current()->user_esp = uc->stack[KERNEL_STACK_SIZE - 2];  // ESP original
     current()->user_eip = uc->stack[KERNEL_STACK_SIZE - 5];  // EIP original
+    
+    /* GUARDAR TODOS LOS REGISTROS DE PROPÓSITO GENERAL */
+    int i;
+    for (i = 0; i < 11; ++i) {
+        current()->kb_ev->saved_regs[i] = uc->stack[KERNEL_STACK_SIZE - 6 - i];
+    }
     
     /* Preparar TLS en pila auxiliar */
     unsigned long tls_addr = ((current()->kb_ev->stack_base + STACK_SLOT_PAGES) << 12) 
@@ -141,12 +177,52 @@ void keyboard_routine() {
     uc->stack[KERNEL_STACK_SIZE - 5] = (unsigned long)current()->kb_ev->wrapper;  // EIP
 }
 
-3.3 Flujo de ejecución
+3.4 Layout del Kernel Stack (después de SAVE_ALL)
+--------------------------------------------------
+
+    +------------------------+ <- KERNEL_STACK_SIZE
+    | SS (user)              | <- -1
+    +------------------------+
+    | ESP (user)             | <- -2  [GUARDADO EN user_esp]
+    +------------------------+
+    | EFLAGS                 | <- -3
+    +------------------------+
+    | CS (user)              | <- -4
+    +------------------------+
+    | EIP (user)             | <- -5  [GUARDADO EN user_eip]
+    +------------------------+
+    | GS                     | <- -6  [GUARDADO EN saved_regs[0]]
+    +------------------------+
+    | FS                     | <- -7  [GUARDADO EN saved_regs[1]]
+    +------------------------+
+    | ES                     | <- -8  [GUARDADO EN saved_regs[2]]
+    +------------------------+
+    | DS                     | <- -9  [GUARDADO EN saved_regs[3]]
+    +------------------------+
+    | EAX                    | <- -10 [GUARDADO EN saved_regs[4]]
+    +------------------------+
+    | EBP                    | <- -11 [GUARDADO EN saved_regs[5]]
+    +------------------------+
+    | EDI                    | <- -12 [GUARDADO EN saved_regs[6]]
+    +------------------------+
+    | ESI                    | <- -13 [GUARDADO EN saved_regs[7]]
+    +------------------------+
+    | EDX                    | <- -14 [GUARDADO EN saved_regs[8]]
+    +------------------------+
+    | ECX                    | <- -15 [GUARDADO EN saved_regs[9]]
+    +------------------------+
+    | EBX                    | <- -16 [GUARDADO EN saved_regs[10]]
+    +------------------------+
+
+3.5 Flujo de ejecución
 ----------------------
 
 1. Se produce una interrupción de teclado (IRQ 1, vector 33)
 2. keyboard_handler (entry.S) guarda contexto completo (SAVE_ALL)
-3. keyboard_routine modifica el stack frame guardado
+3. keyboard_routine:
+   - Guarda ESP/EIP originales
+   - Guarda los 11 registros de propósito general
+   - Modifica el stack frame guardado
 4. Al hacer RESTORE_ALL + iret, el CPU salta a keyboard_event_wrapper
 5. keyboard_event_wrapper ejecuta la función del usuario
 6. keyboard_event_wrapper ejecuta int 0x2b para retornar
@@ -181,7 +257,28 @@ Layout del stack auxiliar al entrar al wrapper:
 Restaurar el contexto original del proceso después de ejecutar el handler
 de teclado. Solo tiene efecto si in_kb_ev == 1.
 
-4.2 Implementación (interrupt.c)
+4.2 Restauración de Contexto
+-----------------------------
+
+La restauración se hace en orden inverso al guardado:
+
+1. **Registros de propósito general** (11 registros):
+   Se restauran desde `kb_ev->saved_regs[]` al kernel stack:
+   ```c
+   for (i = 0; i < 11; ++i) {
+       uc->stack[KERNEL_STACK_SIZE - 6 - i] = current()->kb_ev->saved_regs[i];
+   }
+   ```
+
+2. **Contexto de ejecución** (ESP/EIP):
+   Se restauran desde los campos guardados:
+   - stack[KERNEL_STACK_SIZE - 2] = user_esp
+   - stack[KERNEL_STACK_SIZE - 5] = user_eip
+
+Esto garantiza que al hacer RESTORE_ALL + iret, todos los registros vuelven
+a tener exactamente los mismos valores que tenían antes de la interrupción.
+
+4.3 Implementación (interrupt.c)
 ---------------------------------
 
 void interrupt_2b_routine() {
@@ -191,6 +288,12 @@ void interrupt_2b_routine() {
     
     union task_union *uc = (union task_union *)current();
 
+    /* RESTAURAR TODOS LOS REGISTROS DE PROPÓSITO GENERAL */
+    int i;
+    for (i = 0; i < 11; ++i) {
+        uc->stack[KERNEL_STACK_SIZE - 6 - i] = current()->kb_ev->saved_regs[i];
+    }
+
     /* RESTAURAR STACK FRAME ORIGINAL */
     uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS;              // SS
     uc->stack[KERNEL_STACK_SIZE - 2] = current()->user_esp;    // ESP original
@@ -199,7 +302,7 @@ void interrupt_2b_routine() {
     uc->stack[KERNEL_STACK_SIZE - 5] = current()->user_eip;    // EIP original
 }
 
-4.3 Handler de entrada (entry.S)
+4.4 Handler de entrada (entry.S)
 ---------------------------------
 
 ENTRY(interrupt_2b_handler)
@@ -215,9 +318,9 @@ ENTRY(interrupt_2b_handler)
     RESTORE_ALL                 // Restaurar registros
     iret                        // Retornar a modo usuario
 
-4.4 Configuración de la IDT
+4.5 Configuración de la IDT
 ----------------------------
-En [`setIdt()`](interrupt.c):
+En setIdt() (interrupt.c):
 
     setInterruptHandler(0x2b, interrupt_2b_handler, 3);
 
@@ -345,9 +448,17 @@ En sys_keyboard_event:
 - Si func == NULL, retorna -EINVAL
 - Previene handlers inválidos
 
-7.4 Acceso a memoria en access_ok
+7.4 Protección de Registros
+----------------------------
+El guardado completo de registros (11 registros + ESP/EIP) garantiza:
+- El handler puede usar cualquier registro sin restricciones
+- No hay side effects en el código interrumpido
+- Estado completamente aislado entre contextos
+- Transparencia total para el proceso interrumpido
+
+7.5 Acceso a memoria en access_ok
 ----------------------------------
-La función [`access_ok()`](utils.c) valida acceso a:
+La función access_ok() valida acceso a:
 - Región de código/datos del proceso
 - Pila normal del thread actual (si user_stack_base >= 0)
 - NO valida pila auxiliar explícitamente
@@ -375,7 +486,7 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
 1. Usuario presiona/suelta tecla
 2. Teclado genera IRQ 1 (vector 33)
 3. CPU salta a keyboard_handler (entry.S):
-   - SAVE_ALL guarda contexto completo
+   - SAVE_ALL guarda contexto completo (11 registros + ESP/EIP/etc.)
    - EOI confirma interrupción
    - Llama a keyboard_routine()
 
@@ -383,6 +494,7 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
    - Valida: in_kb_ev == 0 y kb_ev != NULL
    - Marca in_kb_ev = 1
    - Guarda user_esp y user_eip originales
+   - Guarda los 11 registros de propósito general en saved_regs[]
    - Prepara pila auxiliar con TLS y parámetros
    - Modifica stack frame para saltar a keyboard_event_wrapper
 
@@ -399,24 +511,28 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
 8. interrupt_2b_routine (interrupt.c):
    - Verifica in_kb_ev == 1
    - Marca in_kb_ev = 0
+   - Restaura los 11 registros desde saved_regs[] al stack
    - Restaura user_esp y user_eip originales en stack frame
 
 9. RESTORE_ALL + iret retornan a ejecución normal del proceso
+   con TODOS los registros restaurados a su estado pre-interrupción
 
 8.3 Diagrama de flujo
 ---------------------
 
     Ejecución normal del proceso
+    (Registros: EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP, EIP, etc.)
               |
               v
     [Evento de teclado - IRQ 1]
               |
               v
-    keyboard_handler (SAVE_ALL)
+    keyboard_handler (SAVE_ALL guarda 11 registros + ESP/EIP)
               |
               v
     keyboard_routine
-    - Guarda ESP/EIP originales
+    - Guarda ESP/EIP originales en user_esp/user_eip
+    - Guarda 11 registros en kb_ev->saved_regs[]
     - Prepara pila auxiliar
     - Modifica stack frame
               |
@@ -424,10 +540,10 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
     RESTORE_ALL + iret
               |
               v
-    keyboard_event_wrapper (pila auxiliar)
+    keyboard_event_wrapper (pila auxiliar, registros modificados)
               |
               v
-    my_handler(key, pressed) (pila auxiliar)
+    my_handler(key, pressed) (puede usar todos los registros libremente)
               |
               v
     interrupt_2b()
@@ -437,6 +553,7 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
               |
               v
     interrupt_2b_routine
+    - Restaura 11 registros desde saved_regs[]
     - Restaura ESP/EIP originales
     - Marca in_kb_ev = 0
               |
@@ -445,6 +562,7 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
               |
               v
     Ejecución normal del proceso (continúa)
+    (TODOS los registros restaurados exactamente como estaban)
 
 ================================================================================
 9. GESTIÓN DE MEMORIA
@@ -453,7 +571,7 @@ Nota: El handler corre en la pila auxiliar, pero puede acceder a memoria
 9.1 Recursos alocados por proceso
 ----------------------------------
 Por cada proceso que registra un keyboard event:
-- 1 frame para struct keyboard_event
+- 1 frame para struct keyboard_event (incluye saved_regs[11])
 - STACK_INITIAL_PAGES frames para pila auxiliar (inicialmente 2)
 - Hasta STACK_SLOT_PAGES páginas en total (máximo 8)
 
@@ -484,7 +602,7 @@ for (i = 0; i < NR_TASKS; i++) {
             }
         }
         
-        /* Free struct keyboard_event page */
+        /* Free struct keyboard_event page (includes saved_regs[]) */
         int kb_ev_page = ((unsigned long)t->kb_ev) >> 12;
         if (process_PT[kb_ev_page].bits.present) {
             free_frame(get_frame(process_PT, kb_ev_page));
@@ -492,3 +610,48 @@ for (i = 0; i < NR_TASKS; i++) {
         }
     }
 }
+```
+
+================================================================================
+10. RESUMEN DE GUARDADO/RESTAURACIÓN DE CONTEXTO
+================================================================================
+
+10.1 Estado Guardado
+--------------------
+Total: 13 elementos guardados del contexto original
+
+1. **En kb_ev->saved_regs[11]** (44 bytes):
+   - GS, FS, ES, DS (selectores de segmento)
+   - EAX, EBX, ECX, EDX (registros de propósito general)
+   - ESI, EDI, EBP (índices y puntero base)
+
+2. **En task_struct**:
+   - user_esp (4 bytes): Stack pointer original
+   - user_eip (4 bytes): Instruction pointer original
+
+10.2 Ventajas del Esquema
+--------------------------
+- **Aislamiento completo**: Handler no afecta al código interrumpido
+- **Transparencia**: El proceso no nota la interrupción (salvo timing)
+- **Flexibilidad**: Handler puede usar cualquier registro libremente
+- **Seguridad**: Estado consistente siempre, incluso si handler falla
+- **Eficiencia**: Guardado/restauración solo cuando se usa el handler
+
+10.3 Orden de Operaciones
+--------------------------
+
+**GUARDADO (keyboard_routine)**:
+1. Leer valores del kernel stack (SAVE_ALL ya los colocó ahí)
+2. Copiar 11 registros a saved_regs[]
+3. Copiar ESP/EIP a user_esp/user_eip
+4. Modificar stack frame para saltar al handler
+
+**RESTAURACIÓN (interrupt_2b_routine)**:
+1. Copiar 11 registros desde saved_regs[] al kernel stack
+2. Copiar ESP/EIP desde user_esp/user_eip al kernel stack
+3. RESTORE_ALL los toma del stack y los restaura en el CPU
+4. iret completa la restauración y retorna a modo usuario
+
+================================================================================
+FIN DE LA DOCUMENTACIÓN
+================================================================================
