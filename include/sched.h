@@ -20,6 +20,7 @@ struct keyboard_event {
   int stack_base;
   void (*wrapper)(void (*func)(char key, int pressed));
   void (*func)(char key, int pressed);
+  unsigned long saved_regs[11];  /* gs, fs, es, ds, eax, ebp, edi, esi, edx, ecx, ebx */
 };
 
 struct task_struct {

@@ -60,9 +60,15 @@ void keyboard_routine()
   /* GUARDAR CONTEXTO ORIGINAL ANTES DE MODIFICARLO */
   current()->user_esp = uc->stack[KERNEL_STACK_SIZE - 2];
   current()->user_eip = uc->stack[KERNEL_STACK_SIZE - 5];
+
+  int i;
+  for (i = 0; i < 11; ++i) {
+    current()->kb_ev->saved_regs[i] = uc->stack[KERNEL_STACK_SIZE - 6 - i];
+  }
   
   /* Preparar TLS en pila auxiliar */
-  unsigned long tls_addr = ((current()->kb_ev->stack_base + STACK_SLOT_PAGES) << 12) - sizeof(struct tls);
+  unsigned long tls_addr = ((current()->kb_ev->stack_base + STACK_SLOT_PAGES) << 12)
+                           - sizeof(struct tls);
   struct tls *tls_ptr = (struct tls*)tls_addr;
   tls_ptr->errno = 0;
 
@@ -87,6 +93,11 @@ void interrupt_2b_routine() {
     if (current()->in_kb_ev == 0) return;
     current()->in_kb_ev = 0;
     union task_union *uc = (union task_union *)current();
+
+    int i;
+    for (i = 0; i < 11; ++i) {
+      uc->stack[KERNEL_STACK_SIZE - 6 - i] = current()->kb_ev->saved_regs[i];
+    }
 
     uc->stack[KERNEL_STACK_SIZE - 1] = __USER_DS; /* SS */
     uc->stack[KERNEL_STACK_SIZE - 2] = current()->user_esp;  /* ESP */
