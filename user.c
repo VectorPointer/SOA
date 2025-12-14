@@ -16,6 +16,7 @@ int thread1_stack_ok = 0;
 int thread2_stack_ok = 0;
 int main_errno_before = 0;
 int main_errno_after = 0;
+char screen_frame[80*25*2];
 
 // TEST 1: Crear y destruir thread
 void test1_thread_func(void* a) { thread_finished = 1; }
@@ -533,6 +534,33 @@ void test15_write_in_handler() {
     write(1, ok, strlen(ok));
 }
 
+// TEST 16: write a full screen frame through fd=10
+void test16_write_screen() {
+    char msg[] = "TEST 16: write(fd=10) pinta pantalla... ";
+    write(1, msg, strlen(msg));
+
+    int i;
+    for (i = 0; i < 80 * 25; i++) {
+        screen_frame[i*2]   = 0x1E;   // color: yellow on blue-ish
+        screen_frame[i*2+1] = ' ';    // space by default
+    }
+    const char *text = "PANTALLA_TEST_OK";
+    for (i = 0; text[i] && i < 80; i++) {
+        screen_frame[i*2+1] = text[i];
+    }
+
+    int ret_full = write(10, screen_frame, sizeof(screen_frame));
+    int ret_over = write(10, screen_frame, sizeof(screen_frame) + 32);
+
+    if (ret_full == sizeof(screen_frame) && ret_over == sizeof(screen_frame)) {
+        char ok[] = "OK (frame copiado)\n";
+        write(1, ok, strlen(ok));
+    } else {
+        char f[] = "FAIL\n";
+        write(1, f, strlen(f));
+    }
+}
+
 int __attribute__ ((__section__(".text.main")))
   main(void)
 {
@@ -558,6 +586,10 @@ int __attribute__ ((__section__(".text.main")))
     test14_null_handler();
     test12_separate_aux_stack();
     test15_write_in_handler();
+
+    char screen_header[] = "\n=== Tests de Pantalla ===\n\n";
+    write(1, screen_header, strlen(screen_header));
+    test16_write_screen();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

@@ -26,9 +26,9 @@ void * get_ebp();
 
 int check_fd(int fd, int permissions)
 {
-  if (fd!=1) return -EBADF; 
   if (permissions!=ESCRIPTURA) return -EACCES; 
-  return 0;
+  if (fd==1 || fd==10) return 0;
+  return -EBADF; 
 }
 
 void user_to_system(void)
@@ -213,6 +213,7 @@ int sys_fork(void)
 }
 
 #define TAM_BUFFER 512
+#define SCREEN_SIZE (80 * 25 * 2)
 
 int sys_write(int fd, char *buffer, int nbytes) {
     if (current()->in_kb_ev) return -EINPROGRESS; 
@@ -224,8 +225,14 @@ int sys_write(int fd, char *buffer, int nbytes) {
         return ret;
     if (nbytes < 0)
         return -EINVAL;
-    if (!access_ok(VERIFY_READ, buffer, nbytes))
+    /* For the screen we will only read up to SCREEN_SIZE bytes */
+    int bytes_to_read = (fd == 10 && nbytes > SCREEN_SIZE) ? SCREEN_SIZE : nbytes;
+    if (!access_ok(VERIFY_READ, buffer, bytes_to_read))
         return -EFAULT;
+
+    if (fd == 10) {
+        return sys_write_screen(buffer, nbytes);
+    }
     
     bytes_left = nbytes;
     while (bytes_left > TAM_BUFFER) {
