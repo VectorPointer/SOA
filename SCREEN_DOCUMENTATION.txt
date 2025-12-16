@@ -12,7 +12,8 @@ llamada al sistema `write` con descriptor 10.
 - Llamada: `write(10, frame, 80*25*2);`
   - `frame` apunta a una matriz 80x25 de pares (color, carácter).
   - Orden en memoria por celda: byte 0 = atributo/color, byte 1 = carácter.
-  - Se aceptan tamaños menores; si el tamaño excede 80*25*2 se trunca.
+  - El tamaño debe ser **exactamente** 80*25*2 bytes. Cualquier otro valor hace
+    que `write` falle con `-EINVAL`.
 
 ===============================================================================
 2. IMPLEMENTACIÓN EN KERNEL
@@ -21,14 +22,17 @@ llamada al sistema `write` con descriptor 10.
 2.1 Ruta de sys_write (sys.c)
 -----------------------------
 - `check_fd` admite fd 10 como salida con permiso de escritura.
-- Si fd==10, `sys_write` valida hasta `SCREEN_SIZE` bytes y delega en
-  `sys_write_screen` sin pasar por el buffer intermedio de consola.
+- Si fd==10, `sys_write` exige que `nbytes == SCREEN_SIZE`, valida acceso a ese
+  rango y delega en `sys_write_screen` sin pasar por el buffer intermedio de
+  consola.
 
 2.2 Copia a video (devices.c)
 -----------------------------
 - Constantes: 80 columnas, 25 filas, 2 bytes por celda (`SCREEN_BYTES`).
 - `sys_write_screen(buffer, size)`:
-  - Trunca `size` a `SCREEN_BYTES` y a un número par (pares color/carácter).
+  - Trunca `size` a `SCREEN_BYTES` y a un número par (pares color/carácter)
+    para seguridad interna, aunque la entrada de kernel ya obliga a un frame
+    completo.
   - Copia el frame de usuario a un buffer local.
   - Para cada celda: compone un `Word` con `(color << 8) | carácter` y lo
     escribe en `0xb8000` (VGA texto).

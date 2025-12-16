@@ -30,8 +30,8 @@ int sys_write_screen(char *buffer,int size)
   /* Ensure we only process complete (color,char) pairs */
   bytes &= ~1;
 
-  /* Copy to a local buffer to read user memory safely */
-  char local[SCREEN_BYTES];
+  /* Use static storage to avoid overflowing the 1KB kernel stack */
+  static char local[SCREEN_BYTES];
   copy_from_user(buffer, local, bytes);
 
   Word *screen = (Word *)0xb8000;

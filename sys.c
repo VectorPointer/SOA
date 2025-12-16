@@ -225,14 +225,15 @@ int sys_write(int fd, char *buffer, int nbytes) {
         return ret;
     if (nbytes < 0)
         return -EINVAL;
-    /* For the screen we will only read up to SCREEN_SIZE bytes */
-    int bytes_to_read = (fd == 10 && nbytes > SCREEN_SIZE) ? SCREEN_SIZE : nbytes;
-    if (!access_ok(VERIFY_READ, buffer, bytes_to_read))
-        return -EFAULT;
-
     if (fd == 10) {
+        if (nbytes != SCREEN_SIZE)
+            return -EINVAL;
+        if (!access_ok(VERIFY_READ, buffer, SCREEN_SIZE))
+            return -EFAULT;
         return sys_write_screen(buffer, nbytes);
     }
+    if (!access_ok(VERIFY_READ, buffer, nbytes))
+        return -EFAULT;
     
     bytes_left = nbytes;
     while (bytes_left > TAM_BUFFER) {

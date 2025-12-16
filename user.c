@@ -1,6 +1,10 @@
 #include <libc.h>
+#include <errno.h>
 
 #define NULL ((void*)0)
+#define SCREEN_BYTES (80*25*2)
+#define TICKS_PER_SECOND 18
+#define FPS_THRESHOLD 30
 
 char buff[24];
 int pid;
@@ -16,7 +20,10 @@ int thread1_stack_ok = 0;
 int thread2_stack_ok = 0;
 int main_errno_before = 0;
 int main_errno_after = 0;
-char screen_frame[80*25*2];
+char screen_frame[SCREEN_BYTES];
+int test16_ok = 0;
+int test17_ok = 0;
+int test17_fps = 0;
 
 // TEST 1: Crear y destruir thread
 void test1_thread_func(void* a) { thread_finished = 1; }
@@ -536,11 +543,10 @@ void test15_write_in_handler() {
 
 // TEST 16: write a full screen frame through fd=10
 void test16_write_screen() {
-    char msg[] = "TEST 16: write(fd=10) pinta pantalla... ";
-    write(1, msg, strlen(msg));
+    interrupt_2b();  // asegúrate de no quedar marcado como in_kb_ev
 
     int i;
-    for (i = 0; i < 80 * 25; i++) {
+    for (i = 0; i < SCREEN_BYTES / 2; i++) {
         screen_frame[i*2]   = 0x1E;   // color: yellow on blue-ish
         screen_frame[i*2+1] = ' ';    // space by default
     }
@@ -552,12 +558,65 @@ void test16_write_screen() {
     int ret_full = write(10, screen_frame, sizeof(screen_frame));
     int ret_over = write(10, screen_frame, sizeof(screen_frame) + 32);
 
-    if (ret_full == sizeof(screen_frame) && ret_over == sizeof(screen_frame)) {
-        char ok[] = "OK (frame copiado)\n";
-        write(1, ok, strlen(ok));
+    test16_ok = (ret_full == sizeof(screen_frame) && ret_over < 0);
+    /* Imprimir resultado inmediato para que el usuario lo vea en consola */
+    char header[] = "=== Resultado Test 16 ===\n";
+    write(1, header, strlen(header));
+    if (test16_ok) {
+        char ok16[] = "TEST 16: OK (frame copiado, tamano exacto obligatorio)\n";
+        write(1, ok16, strlen(ok16));
     } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
+        char f16[] = "TEST 16: FAIL\n";
+        write(1, f16, strlen(f16));
+    }
+}
+
+// TEST 17: Calcular FPS escribiendo en pantalla
+void test17_screen_fps() {
+    interrupt_2b();  // limpiar posible estado de teclado pendiente
+
+    const int frames = 1000;
+    int start = gettime();   // ticks antes de pintar
+
+    int i, j;
+    for (i = 0; i < frames; i++) {
+        for (j = 0; j < SCREEN_BYTES / 2; j++) {
+            screen_frame[j*2]   = 0x1E;
+            screen_frame[j*2+1] = ' ';   // deja la pantalla limpia (azul)
+        }
+        int ret = write(10, screen_frame, SCREEN_BYTES);
+        if (ret != SCREEN_BYTES) {
+            char f[] = "FAIL (write)\n";
+            write(1, f, strlen(f));
+            return;
+        }
+    }
+
+    int end = gettime();     // ticks despues de pintar
+    int elapsed = end - start;
+    if (elapsed <= 0) elapsed = 1;  // evitar division por cero
+
+    /* usando 18 ticks/seg */
+    int fps = (frames * TICKS_PER_SECOND) / elapsed;
+    char fps_str[16];
+    itoa(fps, fps_str);
+
+    test17_fps = fps;
+    test17_ok = (fps >= FPS_THRESHOLD);
+
+    /* Imprimir resultados de pantalla al final para que no los borren los frame dumps */
+    char header[] = "=== Resultado Test 17 ===\n";
+    write(1, header, strlen(header));
+
+    char prefix17[] = "TEST 17: ";
+    write(1, prefix17, strlen(prefix17));
+    write(1, fps_str, strlen(fps_str));
+    if (test17_ok) {
+        char ok17[] = " FPS OK\n";
+        write(1, ok17, strlen(ok17));
+    } else {
+        char f17[] = " FPS FAIL\n";
+        write(1, f17, strlen(f17));
     }
 }
 
@@ -590,6 +649,7 @@ int __attribute__ ((__section__(".text.main")))
     char screen_header[] = "\n=== Tests de Pantalla ===\n\n";
     write(1, screen_header, strlen(screen_header));
     test16_write_screen();
+    test17_screen_fps();
     
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));

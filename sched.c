@@ -276,8 +276,8 @@ void inner_task_switch(union task_union *new)
   tss.esp0=(int)&(new->stack[KERNEL_STACK_SIZE]);
   setMSR(0x175, 0, (unsigned long)&(new->stack[KERNEL_STACK_SIZE]));
 
-  /* TLB flush. New address space */
-  set_cr3(new_DIR);
+  /* TLB flush (if necesary). New address space */
+  if (current()->PID != new->task.PID) set_cr3(new_DIR);
 
   switch_stack(&current()->register_esp, new->task.register_esp);
 }

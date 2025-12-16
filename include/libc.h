@@ -20,6 +20,8 @@ int strlen(char *a);
 
 void perror();
 
+int gettime();
+
 int getpid();
 
 int fork();
