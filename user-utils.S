@@ -140,13 +140,8 @@ ENTRY(ThreadExit)
 	ret
 
 ENTRY(__get_errno_location)
-    /* Calcular la dirección del TLS en el tope del slot de pila */
     movl %esp, %eax
-    shrl $12, %eax          /* número de página actual */
-    andl $0xFFFFFFF8, %eax  /* base del slot (8 páginas) */
-    addl $8, %eax           /* página superior del slot */
-    shll $12, %eax          /* dirección base de la página superior */
-    subl $4, %eax           /* TLS está en el tope del slot -4 */
+    andl $0xFFFFF000, %eax
     ret
 
 /* int KeyboardEvent(void (*func)(char key, int pressed)); */
