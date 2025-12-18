@@ -1,0 +1,661 @@
+================================================================================
+                    DOCUMENTACIÓN DE SOPORTE DE TIEMPO EN ZeOS
+================================================================================
+
+Este documento describe la implementación del soporte de sincronización temporal
+en el sistema operativo ZeOS, incluyendo la system call WaitForTick(), el manejo
+de interrupciones de reloj, y las estructuras de datos utilizadas para bloquear
+threads hasta la siguiente interrupción de reloj.
+
+================================================================================
+1. ESTRUCTURAS DE DATOS
+================================================================================
+
+1.1 clkqueue (sched.c)
+---------------------
+Cola global de threads bloqueados esperando por tick de reloj:
+
+    struct list_head clkqueue;
+
+Esta cola contiene todos los threads que han llamado a WaitForTick() y están
+esperando la siguiente interrupción de reloj. Cuando llega una interrupción,
+todos los threads en esta cola son desbloqueados simultáneamente.
+
+1.2 zeos_ticks (interrupt.c)
+---------------------------
+Contador global de interrupciones de reloj:
+
+    int zeos_ticks = 0;
+
+Se incrementa en cada interrupción de reloj (aprox. cada 10ms según la
+configuración del PIT - Programmable Interval Timer).
+
+1.3 task_struct - Campo state (include/sched.h)
+-----------------------------------------------
+El campo state indica el estado actual del thread:
+
+    enum state_t { ST_RUN, ST_READY, ST_BLOCKED };
+
+- ST_RUN: Thread en ejecución
+- ST_READY: Thread listo para ejecutar (en readyqueue)
+- ST_BLOCKED: Thread bloqueado (en clkqueue u otra cola de espera)
+
+================================================================================
+2. SYSTEM CALL
+================================================================================
+
+2.1 sys_wait_for_tick (sys.c)
+-----------------------------
+Prototipo: int sys_wait_for_tick(void)
+
+Esta función bloquea el thread actual hasta que se produzca la siguiente
+interrupción de reloj. Múltiples threads pueden estar bloqueados
+simultáneamente, y todos serán desbloqueados en el mismo tick.
+
+Implementación exacta:
+
+    int sys_wait_for_tick() {
+        if (current()->in_kb_ev) return -EINPROGRESS;
+        
+        update_process_state_rr(current(), &clkqueue);
+        
+        /* Force a context switch to another thread */
+        sched_next_rr();
+        
+        /* This will return after being unblocked by the clock interrupt */
+        return 0;
+    }
+
+Paso a paso:
+
+1. Verificar compatibilidad con keyboard events:
+   - Si el thread está en un keyboard event (current()->in_kb_ev == true):
+     * Retorna -EINPROGRESS (operación no permitida)
+     * Los keyboard events no pueden bloquearse esperando ticks
+     * Esta verificación previene deadlocks y corrupción de estado
+
+2. Bloquear el thread:
+   - Llama a update_process_state_rr(current(), &clkqueue)
+     * Cambia el estado del thread a ST_BLOCKED
+     * Añade el thread a clkqueue (cola de espera de reloj)
+     * Elimina el thread de su cola actual (readyqueue si estaba ahí)
+
+3. Forzar cambio de contexto:
+   - Llama a sched_next_rr()
+     * Selecciona el siguiente thread de readyqueue
+     * Realiza context switch al nuevo thread
+     * El thread actual queda bloqueado en clkqueue
+     * Esta función NO RETORNA hasta que el thread sea re-schedulado
+
+4. Retorno tras desbloqueo:
+   - Cuando el thread es desbloqueado por clock_routine:
+     * handle_clkqueue() lo mueve a readyqueue
+     * El scheduler eventualmente lo selecciona de nuevo
+     * La ejecución continúa desde después de sched_next_rr()
+     * La función retorna 0 (éxito)
+
+Notas importantes:
+- La llamada es BLOQUEANTE: el thread no continúa hasta el próximo tick
+- Retorna inmediatamente después del tick (no consume tiempo del tick)
+- Si hay error, retorna código negativo (errno compatible)
+- El thread puede despertar varios ticks después si hay mucha carga de CPU
+
+================================================================================
+3. MANEJO DE INTERRUPCIONES DE RELOJ
+================================================================================
+
+3.1 Configuración del Hardware
+------------------------------
+El reloj del sistema está configurado en hardware.c para generar interrupciones
+periódicas (aprox. cada 10ms). La interrupción 32 del IDT está conectada al
+manejador de reloj.
+
+3.2 clock_handler (entry.S)
+---------------------------
+Manejador de interrupciones de reloj en ensamblador:
+
+    ENTRY(clock_handler)
+        SAVE_ALL                    // Guarda registros (CTX_HW + CTX_SW)
+        pushl %eax;
+        call user_to_system;        // Actualiza punteros de segmento
+        popl %eax;
+        EOI                         // End Of Interrupt al PIC
+        call clock_routine;         // Llama a la rutina en C
+        pushl %eax;
+        call system_to_user;        // Restaura segmentos de usuario
+        popl %eax;
+        RESTORE_ALL                 // Restaura registros
+        iret;                       // Retorna de la interrupción
+
+Funcionamiento:
+1. SAVE_ALL guarda el contexto completo del thread interrumpido
+2. EOI notifica al PIC que la interrupción está siendo procesada
+3. clock_routine() maneja la lógica del tick en C
+4. RESTORE_ALL restaura el contexto (puede ser de otro thread si hubo switch)
+5. iret retorna al thread (posiblemente diferente al interrumpido)
+
+3.3 clock_routine (interrupt.c)
+-------------------------------
+Rutina principal que maneja cada tick de reloj:
+
+    void clock_routine()
+    {
+        zeos_show_clock();      // Actualiza el reloj en pantalla
+        zeos_ticks++;           // Incrementa contador global de ticks
+        
+        schedule();             // Llama al scheduler
+    }
+
+Secuencia de ejecución:
+1. Actualiza la visualización del reloj en pantalla
+2. Incrementa el contador global de ticks
+3. Llama a schedule() que:
+   - Desbloquea threads esperando por tick (handle_clkqueue)
+   - Actualiza datos de scheduling (quantum consumido)
+   - Decide si hacer context switch (round-robin)
+
+3.4 schedule (sched.c)
+---------------------
+Función de scheduling llamada en cada tick:
+
+    void schedule()
+    {
+        handle_clkqueue();                          // Desbloquea threads
+        update_sched_data_rr();                     // Actualiza quantum
+        if (needs_sched_rr())                       // ¿Necesita switch?
+        {
+            update_process_state_rr(current(), &readyqueue);
+            sched_next_rr();                        // Context switch
+        }
+    }
+
+Nota: handle_clkqueue() se llama PRIMERO, antes de cualquier otra lógica
+de scheduling, para garantizar que los threads bloqueados sean desbloqueados
+con la máxima prioridad.
+
+Orden de operaciones:
+1. handle_clkqueue() desbloquea TODOS los threads esperando
+2. update_sched_data_rr() actualiza el quantum del thread actual
+3. Si el quantum se agotó, hace context switch a otro thread
+
+================================================================================
+4. DESBLOQUEO DE THREADS
+================================================================================
+
+4.1 handle_clkqueue (sched.c)
+----------------------------
+Función que desbloquea todos los threads esperando por tick:
+
+    void handle_clkqueue() {
+        while (!list_empty(&clkqueue)) {
+            struct list_head *first = list_first(&clkqueue);
+            list_del(first);
+            struct task_struct *t = list_head_to_task_struct(first);
+            t->state = ST_RUN;  // necesario para el update_process_state
+            update_process_state_rr(t, &readyqueue);
+        }
+    
+    }
+
+Funcionamiento paso a paso:
+
+1. Iterar sobre clkqueue:
+   - Mientras la cola no esté vacía, procesar threads
+
+2. Para cada thread en clkqueue:
+   - Extrae el primer elemento de la cola (list_del)
+   - Obtiene el puntero al task_struct del thread
+   - Cambia su estado a ST_RUN (transitorio)
+   - Llama a update_process_state_rr(t, &readyqueue)
+     * Cambia el estado a ST_READY
+     * Añade el thread a readyqueue (listo para ejecutar)
+
+3. Al terminar:
+   - clkqueue queda vacía
+   - Todos los threads bloqueados están ahora en readyqueue
+   - El scheduler los ejecutará según round-robin
+
+Notas importantes:
+- TODOS los threads son desbloqueados en el mismo tick
+- No importa cuánto tiempo llevaban esperando
+- Los threads compiten por CPU según la política round-robin
+
+================================================================================
+5. SINCRONIZACIÓN Y CASOS DE USO
+================================================================================
+
+5.1 Thread único esperando
+--------------------------
+Secuencia típica:
+
+    1. Thread A llama a WaitForTick()
+       → A se bloquea en clkqueue
+       → Context switch a otro thread (B)
+    
+    2. Thread B ejecuta normalmente
+    
+    3. Llega interrupción de reloj
+       → handle_clkqueue() desbloquea A
+       → A se mueve a readyqueue
+    
+    4. Scheduler eventualmente selecciona A
+       → WaitForTick() retorna 0 en A
+
+5.2 Múltiples threads esperando
+-------------------------------
+Escenario: Threads A, B, C esperan simultáneamente
+
+    1. Thread A llama a WaitForTick()
+       → A en clkqueue, switch a D
+    
+    2. Thread B llama a WaitForTick()
+       → B en clkqueue, switch a E
+    
+    3. Thread C llama a WaitForTick()
+       → C en clkqueue, switch a otro
+    
+    4. Llega interrupción de reloj
+       → handle_clkqueue() desbloquea A, B, C
+       → Todos se mueven a readyqueue
+    
+    5. Scheduler los ejecuta por turno
+       → WaitForTick() retorna en cada uno
+
+Ventajas:
+- Sincronización precisa: todos despiertan en el mismo tick
+- Útil para algoritmos de barrera temporal
+- Permite coordinación entre threads
+
+5.3 Medición de tiempo
+---------------------
+Usar WaitForTick() para esperar una cantidad específica de ticks:
+
+    int start = gettime();
+    for (i = 0; i < 10; i++) {
+        WaitForTick();  // Espera 10 ticks
+    }
+    int elapsed = gettime() - start;  // ≈ 10 ticks
+
+Nota: gettime() retorna el valor de zeos_ticks (número de ticks desde boot).
+
+================================================================================
+6. INTERFAZ DE USUARIO
+================================================================================
+
+6.1 Declaración en include/libc.h
+---------------------------------
+La función se declara en libc.h para ser usada desde código de usuario:
+
+    int WaitForTick(void);
+
+Retorna:
+- 0 si éxito (tras despertar del próximo tick)
+- Valor negativo si error (código de error, se guarda en errno)
+
+Esta declaración permite que el código de usuario llame a WaitForTick()
+como cualquier otra función de la biblioteca estándar.
+
+================================================================================
+7. WRAPPER DE USUARIO (user-utils.S)
+================================================================================
+
+7.1 WaitForTick
+--------------
+    ENTRY(WaitForTick)
+        pushl %ebp
+        movl %esp, %ebp
+        movl $28, %eax              // Número de syscall
+        call syscall_sysenter
+        test %eax, %eax
+        js nok                      // if (eax < 0) -> guarda errno
+        popl %ebp
+        ret
+
+Funcionamiento:
+- Número de syscall: 28 (sys_wait_for_tick en sys_call_table.S)
+- No recibe parámetros (la syscall no requiere argumentos)
+- Invoca la syscall vía sysenter/sysexit
+- Si retorna valor negativo (error), salta a 'nok' para guardar errno en TLS
+- Si éxito (retorna 0), retorna directamente al caller
+- Compatible con la convención de llamada estándar (guarda/restaura ebp)
+
+7.2 Registro en sys_call_table.S
+--------------------------------
+La syscall está registrada en la entrada 28 de la tabla:
+
+    ENTRY (sys_call_table)
+        // ...
+        .long sys_wait_for_tick    //28
+        // ...
+
+Esto significa que cuando el wrapper pone 28 en %eax, el kernel invocará
+sys_wait_for_tick() automáticamente.
+
+================================================================================
+8. INTEGRACIÓN CON EL SCHEDULER
+================================================================================
+
+8.1 update_process_state_rr (sched.c)
+------------------------------------
+Función genérica para cambiar el estado de un thread y moverlo a otra cola:
+
+    void update_process_state_rr(struct task_struct *t, struct list_head *dest)
+    {
+        if (t->state != ST_RUN) list_del(&(t->list));  // Quita de cola actual
+        
+        if (dest != NULL) {
+            list_add_tail(&(t->list), dest);  // Añade a cola destino
+            t->state = (dest == &readyqueue) ? ST_READY : ST_BLOCKED;
+        } else {
+            t->state = ST_RUN;  // Sin cola = thread en ejecución
+        }
+    }
+
+Uso en WaitForTick:
+- update_process_state_rr(current(), &clkqueue)
+  * Marca el thread como ST_BLOCKED
+  * Lo mueve a clkqueue
+
+Uso en handle_clkqueue:
+- update_process_state_rr(t, &readyqueue)
+  * Marca el thread como ST_READY
+  * Lo mueve a readyqueue
+
+8.2 Interacción con Round-Robin
+-------------------------------
+El desbloqueo en handle_clkqueue() ocurre ANTES de que update_sched_data_rr()
+decremente el quantum del thread actual. Esto significa:
+
+1. Primero se desbloquean threads esperando
+2. Luego se actualiza el quantum del thread actual
+3. Si el quantum se agotó, se hace context switch
+
+Resultado: Los threads desbloqueados compiten equitativamente por CPU.
+
+================================================================================
+9. COMPATIBILIDAD CON KEYBOARD EVENTS
+================================================================================
+
+9.1 Restricción
+--------------
+WaitForTick() no puede ser llamado desde dentro de un keyboard event handler.
+
+Verificación en sys_wait_for_tick:
+
+    if (current()->in_kb_ev) return -EINPROGRESS;
+
+Razón:
+- Los keyboard events usan una pila especial y un contexto guardado
+- Bloquear el thread en este estado corrompería el estado del sistema
+- El manejo de keyboard events debe ser rápido y no bloqueante
+
+9.2 Código de error
+-------------------
+-EINPROGRESS: Operación en progreso (no se puede bloquear ahora)
+
+Este error indica que el thread está ejecutando código que no puede bloquearse
+(keyboard event handler).
+
+================================================================================
+10. INICIALIZACIÓN
+================================================================================
+
+10.1 Declaración de clkqueue (sched.c)
+-------------------------------------
+La cola se declara como variable global junto a las otras colas:
+
+    struct list_head freequeue;
+    // Ready queue
+    struct list_head readyqueue;
+    // Clock queue
+    struct list_head clkqueue;
+
+10.2 init_sched (sched.c)
+-----------------------
+Inicializa clkqueue como una lista vacía:
+
+    void init_sched()
+    {
+        init_freequeue();
+        INIT_LIST_HEAD(&readyqueue);
+        INIT_LIST_HEAD(&clkqueue);
+    }
+
+Nota: INIT_LIST_HEAD inicializa la lista circular haciendo que la cabeza
+apunte a sí misma (prev = next = &clkqueue).
+
+10.3 Exportación en include/sched.h
+---------------------------------
+La cola se exporta como extern para que otros módulos puedan acceder:
+
+    extern struct list_head freequeue;
+    extern struct list_head readyqueue;
+    extern struct list_head clkqueue;
+
+Y también se exporta la función handle_clkqueue:
+
+    void handle_clkqueue(void);
+
+10.4 setInterruptHandler (interrupt.c)
+-------------------------------------
+En setIdt() se registra el handler para la interrupción 32 (clock):
+
+    setInterruptHandler(32, clock_handler, 0);
+
+Parámetros:
+- 32: Número de interrupción (IRQ0 del PIC remapeado)
+- clock_handler: Handler en ensamblador (entry.S)
+- 0: DPL (nivel de privilegio) = kernel only
+
+================================================================================
+11. TESTS IMPLEMENTADOS (user.c)
+================================================================================
+
+TEST 18: WaitForTick básico
+---------------------------
+Objetivo: Verificar que un thread puede esperar por ticks de reloj
+
+Implementación:
+
+    volatile int tick_count = 0;
+    
+    void test18_waitfortick() {
+        char msg[] = "TEST 18: WaitForTick basico... ";
+        write(1, msg, strlen(msg));
+        
+        int start_time = gettime();
+        
+        // Esperar 5 ticks del reloj
+        int i;
+        for (i = 0; i < 5; i++) {
+            int ret = WaitForTick();
+            if (ret < 0) {
+                char f[] = "FAIL (WaitForTick error)\n";
+                write(1, f, strlen(f));
+                return;
+            }
+            tick_count++;
+        }
+        
+        int end_time = gettime();
+        int elapsed = end_time - start_time;
+        
+        // Verificar que pasó tiempo (al menos 5 ticks)
+        if (elapsed >= 5 && tick_count == 5) {
+            char ok[] = "OK (5 ticks)\n";
+            write(1, ok, strlen(ok));
+        } else {
+            char f[] = "FAIL (tiempo)\n";
+            write(1, f, strlen(f));
+        }
+    }
+
+Validaciones:
+- WaitForTick() retorna 0 (éxito) en cada iteración
+- El tiempo transcurrido es ≥ 5 ticks
+- El contador tick_count se incrementa correctamente (== 5)
+- Detecta errores si WaitForTick() retorna valor negativo
+
+TEST 19: WaitForTick con múltiples threads
+------------------------------------------
+Objetivo: Verificar que múltiples threads pueden esperar simultáneamente
+
+Implementación:
+
+    volatile int thread_tick_count1 = 0;
+    volatile int thread_tick_count2 = 0;
+    volatile int thread_wait_done1 = 0;
+    volatile int thread_wait_done2 = 0;
+    
+    void test19_thread1_func(void* a) {
+        int i;
+        for (i = 0; i < 3; i++) {
+            WaitForTick();
+            thread_tick_count1++;
+        }
+        thread_wait_done1 = 1;
+    }
+    
+    void test19_thread2_func(void* a) {
+        int i;
+        for (i = 0; i < 3; i++) {
+            WaitForTick();
+            thread_tick_count2++;
+        }
+        thread_wait_done2 = 1;
+    }
+    
+    void test19_waitfortick_threads() {
+        char msg[] = "TEST 19: WaitForTick con threads... ";
+        write(1, msg, strlen(msg));
+        
+        thread_tick_count1 = 0;
+        thread_tick_count2 = 0;
+        thread_wait_done1 = 0;
+        thread_wait_done2 = 0;
+        
+        int tid1 = ThreadCreate(test19_thread1_func, (void*)0);
+        int tid2 = ThreadCreate(test19_thread2_func, (void*)0);
+        
+        if (tid1 < 0 || tid2 < 0) {
+            char f[] = "FAIL (create)\n";
+            write(1, f, strlen(f));
+            return;
+        }
+        
+        // Esperar a que ambos threads terminen
+        int timeout = 0;
+        while ((!thread_wait_done1 || !thread_wait_done2) && timeout < 500) {
+            yield();
+            timeout++;
+        }
+        
+        if (thread_wait_done1 && thread_wait_done2 && 
+            thread_tick_count1 == 3 && thread_tick_count2 == 3) {
+            char ok[] = "OK (ambos threads)\n";
+            write(1, ok, strlen(ok));
+        } else {
+            char f[] = "FAIL\n";
+            write(1, f, strlen(f));
+        }
+    }
+
+Validaciones:
+- Ambos threads se crean correctamente (TID > 0)
+- Ambos threads ejecutan y llaman a WaitForTick() 3 veces cada uno
+- Los contadores de cada thread llegan a 3 (thread_tick_count1/2 == 3)
+- Ambos threads terminan (thread_wait_done1/2 == 1)
+- Timeout de 500 yields previene bucle infinito si hay error
+- Las variables compartidas (volatile) muestran la ejecución correcta
+
+Escenario verificado:
+- Thread 1 espera tick → se bloquea en clkqueue
+- Thread 2 espera tick → se bloquea en clkqueue  
+- Llega tick → handle_clkqueue() desbloquea ambos
+- Scheduler ejecuta ambos por turnos (round-robin)
+- Proceso se repite 3 veces
+- Demuestra sincronización precisa: ambos despiertan en el mismo tick
+
+================================================================================
+12. DIAGRAMA DE ESTADOS
+================================================================================
+
+Estado de un thread en el ciclo de WaitForTick():
+
+    ST_RUN (ejecutando)
+         |
+         | WaitForTick()
+         v
+    ST_BLOCKED (en clkqueue)
+         |
+         | clock_interrupt → handle_clkqueue()
+         v
+    ST_READY (en readyqueue)
+         |
+         | scheduler selecciona el thread
+         v
+    ST_RUN (ejecutando, WaitForTick retorna)
+
+================================================================================
+13. CONSIDERACIONES DE DISEÑO
+================================================================================
+
+13.1 ¿Por qué desbloquear todos en el mismo tick?
+-------------------------------------------------
+Alternativas consideradas:
+1. Desbloquear uno por tick (actual: todos a la vez)
+2. Usar contadores individuales de espera
+
+Ventajas de desbloquear todos:
+- Simplicidad: no requiere contadores por thread
+- Sincronización precisa: todos despiertan simultáneamente
+- Útil para algoritmos de barrera temporal
+- Menos overhead: una única operación por tick
+
+Desventaja:
+- No permite esperar N ticks directamente (el usuario debe hacer un loop)
+
+13.2 Interacción con el Scheduler
+---------------------------------
+handle_clkqueue() se ejecuta ANTES de update_sched_data_rr() para garantizar
+que los threads desbloqueados estén disponibles para scheduling inmediatamente.
+
+Orden en schedule():
+1. handle_clkqueue() → threads bloqueados → readyqueue
+2. update_sched_data_rr() → decrementa quantum del thread actual
+3. needs_sched_rr() → verifica si hacer switch
+4. sched_next_rr() → selecciona siguiente thread (puede ser recién desbloqueado)
+
+13.3 Granularidad temporal
+--------------------------
+La granularidad mínima es un tick (≈10ms según configuración del PIT).
+No es posible esperar menos de un tick usando WaitForTick().
+
+Para esperas más largas, el usuario debe llamar WaitForTick() múltiples veces
+en un loop.
+
+================================================================================
+14. RELACIÓN CON OTRAS SYSTEM CALLS
+================================================================================
+
+14.1 gettime()
+-------------
+Retorna el número de ticks desde el boot del sistema (valor de zeos_ticks).
+Útil para medir tiempo en combinación con WaitForTick().
+
+Ejemplo:
+    int start = gettime();
+    WaitForTick();
+    int elapsed = gettime() - start;  // ≈ 1 tick
+
+14.2 ThreadCreate/ThreadExit
+---------------------------
+Los threads creados con ThreadCreate() pueden usar WaitForTick() normalmente.
+Al hacer ThreadExit(), si el thread está bloqueado en clkqueue, se libera
+automáticamente (no implementado en el código actual, debería manejarse).
+
+14.3 fork()
+----------
+Cuando un proceso hace fork(), el proceso hijo hereda el contador zeos_ticks,
+pero NO hereda threads bloqueados en clkqueue (solo el thread que llama a fork
+existe en el hijo).
