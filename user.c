@@ -1,758 +1,288 @@
 #include <libc.h>
-#include <errno.h>
 
-#define NULL ((void*)0)
-#define SCREEN_BYTES (80*25*2)
-#define TICKS_PER_SECOND 18
-#define FPS_THRESHOLD 30
+#define COLS 80
+#define ROWS 25
+#define MAX_BALLS 5
+#define MAX_OBSTACLES 30
+#define MAX_POWERUPS 2
 
-char buff[24];
-int pid;
-int shared_counter = 0;
-int thread_finished = 0;
-int test4_value = 0;
-int thread_errno_value = 0;
+typedef struct {
+    unsigned char color; 
+    char character;      
+} ScreenCell;
 
-/* Variables para tests de pilas separadas */
-int thread1_done = 0;
-int thread2_done = 0;
-int thread1_stack_ok = 0;
-int thread2_stack_ok = 0;
-int main_errno_before = 0;
-int main_errno_after = 0;
-char screen_frame[SCREEN_BYTES];
-int test16_ok = 0;
-int test17_ok = 0;
-int test17_fps = 0;
+ScreenCell screen_buffer[COLS * ROWS];
 
-// TEST 1: Crear y destruir thread
-void test1_thread_func(void* a) { thread_finished = 1; }
+struct obj {
+    float x, y;
+    float vel_x, vel_y;
+    int active;
+    int type; // Para obstáculos (0: normal, 1: móvil) o Powerups (0: Multi, 1: Ammo)
+};
 
-void test1_create_destroy() {
-    char msg[] = "TEST 1: Crear y destruir thread... ";
-    write(1, msg, strlen(msg));
-    
-    thread_finished = 0;
-    int tid = ThreadCreate(test1_thread_func, (void*)0);
-    if (tid < 0) { char f[] = "FAIL\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 1000 && !thread_finished; i++) yield();
-    
-    if (thread_finished) { char ok[] = "OK\n"; write(1, ok, strlen(ok)); }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
+// --- Variables Globales ---
+int angle = 90;
+float power = 1.2f;
+int level = 1;
+int score = 0;
+int ammo = 10;
+int cannon_x = 40;
+
+struct obj balls[MAX_BALLS];
+struct obj obstacles[MAX_OBSTACLES];
+struct obj powerups[MAX_POWERUPS];
+struct obj target;
+
+// --- Colores ---
+#define C_RED    0x0C
+#define C_GREEN  0x0A
+#define C_YELLOW 0x0E
+#define C_WHITE  0x0F
+#define C_GRAY   0x08
+#define C_CYAN   0x0B
+#define C_MAGENT 0x0D
+#define C_BLUE   0x09
+
+// --- Matemáticas ---
+float cos_approx(float x) {
+    float x2 = x * x;
+    return 1.0f - (x2 / 2.0f) + (x2 * x2 / 24.0f);
 }
 
-// TEST 2: Memoria compartida
-void test2_thread_func(void* a) {
-    int i;
-    for (i = 0; i < 100; i++) shared_counter++;
-    thread_finished = 1;
+float sin_approx(float x) {
+    float x2 = x * x;
+    return x - (x * x2 / 6.0f) + (x * x2 * x2 / 120.0f);
 }
 
-void test2_shared_memory() {
-    char msg[] = "TEST 2: Memoria compartida... ";
-    write(1, msg, strlen(msg));
-    
-    shared_counter = 0;
-    thread_finished = 0;
-    int tid = ThreadCreate(test2_thread_func, (void*)0);
-    if (tid < 0) { char f[] = "FAIL\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 1000 && !thread_finished; i++) yield();
-    
-    if (shared_counter == 100) { char ok[] = "OK (counter=100)\n"; write(1, ok, strlen(ok)); }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
-}
-
-// TEST 3: TLS errno independiente - verifica que threads tienen errno separado
-void test3_thread_func(void* a) {
-    errno = 42;
-    thread_errno_value = errno;
-    thread_finished = 1;
-}
-
-void test3_tls_errno() {
-    char msg[] = "TEST 3: TLS errno independiente... ";
-    write(1, msg, strlen(msg));
-    
-    errno = 99;  // Valor en thread principal
-    main_errno_before = errno;
-    
-    thread_finished = 0;
-    thread_errno_value = 0;
-    int tid = ThreadCreate(test3_thread_func, (void*)0);
-    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 1000 && !thread_finished; i++) yield();
-    
-    main_errno_after = errno;  // Debería seguir siendo 99
-    
-    if (thread_errno_value == 42 && main_errno_after == 99) { 
-        char ok[] = "OK (thread=42, main=99)\n"; 
-        write(1, ok, strlen(ok)); 
+// --- Utilidades de Dibujo ---
+void clear_buffer() {
+    for (int i = 0; i < COLS * ROWS; i++) {
+        screen_buffer[i].character = ' ';
+        screen_buffer[i].color = 0x00;
     }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
 }
 
-// TEST 4: Paso de parámetros
-void test4_thread_func(void* a) {
-    int* ptr = (int*)a;
-    *ptr = (*ptr) * 2;
-    thread_finished = 1;
+void flush_buffer() {
+    write(10, (char *)screen_buffer, COLS * ROWS * 2);
 }
 
-void test4_parameters() {
-    char msg[] = "TEST 4: Paso de parametros... ";
-    write(1, msg, strlen(msg));
-    
-    thread_finished = 0;
-    test4_value = 21;
-    int tid = ThreadCreate(test4_thread_func, &test4_value);
-    if (tid < 0) { char f[] = "FAIL\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 1000 && !thread_finished; i++) yield();
-    
-    if (test4_value == 42) { char ok[] = "OK (21*2=42)\n"; write(1, ok, strlen(ok)); }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
-}
-
-// TEST 5: Crecimiento de pila + errno sigue funcionando
-void test5_thread_func(void* a) {
-    // Usar mucha pila para forzar crecimiento (page fault)
-    volatile char big_array[4096];  // 4KB en la pila - fuerza crecimiento
-    int i;
-    for (i = 0; i < 4096; i++) big_array[i] = (char)i;
-    
-    // Verificar que big_array tiene los valores correctos (evita optimización)
-    int sum = 0;
-    for (i = 0; i < 4096; i++) sum += big_array[i];
-    
-    // Verificar que errno sigue funcionando tras crecer la pila
-    errno = 123;
-    if (errno == 123 && sum != 0) {
-        test4_value = 1;  // OK
-    } else {
-        test4_value = 0;  // FAIL
+void draw_char(int x, int y, char c, unsigned char col) {
+    if (x >= 0 && x < COLS && y >= 0 && y < ROWS) {
+        int pos = y * COLS + x;
+        screen_buffer[pos].character = c;
+        screen_buffer[pos].color = col;
     }
-    thread_finished = 1;
 }
 
-void test5_stack_growth() {
-    char msg[] = "TEST 5: Crecimiento pila + errno... ";
-    write(1, msg, strlen(msg));
-    
-    thread_finished = 0;
-    test4_value = 0;
-    int tid = ThreadCreate(test5_thread_func, (void*)0);
-    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 2000 && !thread_finished; i++) yield();
-    
-    if (thread_finished && test4_value == 1) { 
-        char ok[] = "OK\n"; 
-        write(1, ok, strlen(ok)); 
-    }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
+void draw_text(int x, int y, const char *t, unsigned char col) {
+    for (int i = 0; t[i] != '\0' && (x + i) < COLS; i++) draw_char(x + i, y, t[i], col);
 }
 
-// TEST 6: Múltiples threads simultáneos con pilas separadas
-void test6_thread1_func(void* a) {
-    char local_array[512];
-    int i;
-    // Llenar con patrón específico
-    for (i = 0; i < 512; i++) local_array[i] = 0xAA;
-    
-    // Esperar un poco
-    for (i = 0; i < 100; i++) yield();
-    
-    // Verificar que nadie machacó nuestra pila
-    int ok = 1;
-    for (i = 0; i < 512; i++) {
-        if (local_array[i] != (char)0xAA) ok = 0;
+void draw_number(int x, int y, int n, unsigned char col) {
+    char buf[10]; int i = 0;
+    if (n <= 0) buf[i++] = '0';
+    else {
+        int t = n; 
+        while (t > 0 && i < 9) { buf[i++] = (t % 10) + '0'; t /= 10; }
     }
-    thread1_stack_ok = ok;
-    thread1_done = 1;
+    for (int j = 0; j < i; j++) draw_char(x + (i - 1 - j), y, buf[j], col);
 }
 
-void test6_thread2_func(void* a) {
-    char local_array[512];
-    int i;
-    // Llenar con patrón diferente
-    for (i = 0; i < 512; i++) local_array[i] = 0x55;
+// --- Lógica ---
+void init_level() {
+    for(int i=0; i<MAX_BALLS; i++) balls[i].active = 0;
+    for(int i=0; i<MAX_POWERUPS; i++) powerups[i].active = 0;
     
-    // Esperar un poco
-    for (i = 0; i < 100; i++) yield();
-    
-    // Verificar que nadie machacó nuestra pila
-    int ok = 1;
-    for (i = 0; i < 512; i++) {
-        if (local_array[i] != (char)0x55) ok = 0;
-    }
-    thread2_stack_ok = ok;
-    thread2_done = 1;
-}
+    // CONFIGURACIÓN DEL OBJETIVO MÓVIL
+    target.x = 35.0f; 
+    target.y = 2.0f;
+    target.active = 5 + level; // Vida
+    // El objetivo se mueve más rápido según el nivel
+    target.vel_x = 0.15f + (level * 0.05f); 
 
-void test6_multiple_threads() {
-    char msg[] = "TEST 6: Pilas separadas (2 threads)... ";
-    write(1, msg, strlen(msg));
-    
-    thread1_done = 0;
-    thread2_done = 0;
-    thread1_stack_ok = 0;
-    thread2_stack_ok = 0;
-    
-    int tid1 = ThreadCreate(test6_thread1_func, (void*)0);
-    int tid2 = ThreadCreate(test6_thread2_func, (void*)0);
-    
-    if (tid1 < 0 || tid2 < 0) { 
-        char f[] = "FAIL (create)\n"; 
-        write(1, f, strlen(f)); 
-        return; 
-    }
-    
-    int i;
-    for (i = 0; i < 2000 && (!thread1_done || !thread2_done); i++) yield();
-    
-    if (thread1_done && thread2_done && thread1_stack_ok && thread2_stack_ok) { 
-        char ok[] = "OK\n"; 
-        write(1, ok, strlen(ok)); 
-    }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
-}
-
-// TEST 7: Write desde pila de thread (verifica acceso kernel a pila de thread)
-void test7_thread_func(void* a) {
-    char local_msg[] = "hola";  // String en pila del thread
-    int ret = write(1, local_msg, 4);  // write debe poder acceder a esta memoria
-    if (ret == 4) {
-        test4_value = 1;
-    } else {
-        test4_value = 0;
-    }
-    thread_finished = 1;
-}
-
-void test7_write_from_thread_stack() {
-    char msg[] = "TEST 7: Write desde pila thread... ";
-    write(1, msg, strlen(msg));
-    
-    thread_finished = 0;
-    test4_value = 0;
-    int tid = ThreadCreate(test7_thread_func, (void*)0);
-    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 1000 && !thread_finished; i++) yield();
-    
-    if (thread_finished && test4_value == 1) { 
-        char ok[] = " OK\n";  // Espacio porque "hola" ya se imprimió
-        write(1, ok, strlen(ok)); 
-    }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
-}
-
-// TEST 8: Threads anidados - un thread crea otro thread
-volatile int nested_thread_done = 0;
-volatile int child_thread_value = 0;
-
-void test8_child_thread(void* a) {
-    // Soy el thread hijo (creado por otro thread)
-    child_thread_value = 42;
-    nested_thread_done = 1;
-    // ThreadExit implícito via pthread_wrapper
-}
-
-void test8_parent_thread(void* a) {
-    // Soy un thread que va a crear otro thread
-    int child_tid = ThreadCreate(test8_child_thread, (void*)0);
-    if (child_tid < 0) {
-        test4_value = -1;  // Error al crear thread hijo
-        thread_finished = 1;
-        return;
-    }
-    
-    // Esperar a que el thread hijo termine
-    int i;
-    for (i = 0; i < 1000 && !nested_thread_done; i++) yield();
-    
-    if (nested_thread_done && child_thread_value == 42) {
-        test4_value = 1;  // OK
-    } else {
-        test4_value = 0;  // FAIL
-    }
-    thread_finished = 1;
-    // ThreadExit implícito via pthread_wrapper
-}
-
-void test8_nested_threads() {
-    char msg[] = "TEST 8: Threads anidados (A->B)... ";
-    write(1, msg, strlen(msg));
-    
-    thread_finished = 0;
-    nested_thread_done = 0;
-    test4_value = 0;
-    child_thread_value = 0;
-    
-    int tid = ThreadCreate(test8_parent_thread, (void*)0);
-    if (tid < 0) { char f[] = "FAIL (create)\n"; write(1, f, strlen(f)); return; }
-    
-    int i;
-    for (i = 0; i < 3000 && !thread_finished; i++) yield();
-    
-    if (thread_finished && test4_value == 1) { 
-        char ok[] = "OK\n"; 
-        write(1, ok, strlen(ok)); 
-    }
-    else { char f[] = "FAIL\n"; write(1, f, strlen(f)); }
-}
-
-// TEST 9: Fork copia pila de usuario
-void test9_fork_copies_stack() {
-    char msg[] = "TEST 9: Fork copia pila usuario... ";
-    write(1, msg, strlen(msg));
-    
-    // Poner valores en variables locales (en la pila)
-    volatile int stack_var1 = 12345;
-    volatile int stack_var2 = 67890;
-    volatile char stack_array[16];
-    int i;
-    for (i = 0; i < 16; i++) stack_array[i] = (char)(i + 100);
-    
-    int child_pid = fork();
-    
-    if (child_pid < 0) {
-        char f[] = "FAIL (fork error)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    if (child_pid == 0) {
-        // Proceso hijo - verificar que la pila se copió correctamente
-        int ok = 1;
+    // CONFIGURACIÓN DE OBSTÁCULOS (BARRERAS)
+    for (int i = 0; i < MAX_OBSTACLES; i++) {
+        obstacles[i].x = (float)(5 + (i % 10) * 7);
+        obstacles[i].y = (float)(6 + (i / 10) * 3); // Más espacio entre filas
+        obstacles[i].active = (i < 6 + level * 2);
         
-        if (stack_var1 != 12345) ok = 0;
-        if (stack_var2 != 67890) ok = 0;
-        for (i = 0; i < 16; i++) {
-            if (stack_array[i] != (char)(i + 100)) ok = 0;
-        }
-        
-        if (ok) {
-            char m[] = "OK (hijo verifico pila)\n";
-            write(1, m, strlen(m));
+        // MOVIMIENTO MEJORADO: Filas alternas se mueven en direcciones opuestas
+        float speed = 0.1f + (level * 0.03f);
+        if ((i / 10) % 2 == 0) {
+            obstacles[i].vel_x = speed;  // Fila par va a la derecha
         } else {
-            char m[] = "FAIL (pila no copiada)\n";
-            write(1, m, strlen(m));
+            obstacles[i].vel_x = -speed; // Fila impar va a la izquierda
+        }
+    }
+}
+
+void spawn_powerup(float x, float y) {
+    for(int i=0; i<MAX_POWERUPS; i++) {
+        if(!powerups[i].active) {
+            powerups[i].x = x; powerups[i].y = y;
+            powerups[i].active = 1;
+            powerups[i].type = (x > 40) ? 1 : 0;
+            break;
+        }
+    }
+}
+
+void game_thread(void* arg) {
+    while(1) {
+        // 1. MOVER EL OBJETIVO (PATRULLA)
+        if (target.active > 0) {
+            target.x += target.vel_x;
+            // Rebotar en los bordes (el objetivo mide 4 de ancho)
+            if (target.x <= 0 || target.x >= 75) {
+                target.vel_x *= -1;
+            }
+        }
+
+        // 2. MOVER OBSTÁCULOS (BARRERAS CRUZADAS)
+        for(int i=0; i<MAX_OBSTACLES; i++) {
+            if(obstacles[i].active) {
+                obstacles[i].x += obstacles[i].vel_x;
+                // Rebotar obstáculos para que siempre estén bloqueando
+                if(obstacles[i].x <= 1 || obstacles[i].x >= 77) {
+                    obstacles[i].vel_x *= -1;
+                }
+            }
+        }
+
+        // 3. MOVER PROYECTILES Y COLISIONES
+        for(int i=0; i<MAX_BALLS; i++) {
+            if(!balls[i].active) continue;
+            balls[i].x += balls[i].vel_x;
+            balls[i].y += balls[i].vel_y;
+            balls[i].vel_y += 0.03f; // Gravedad
+
+            // Colisión con Objetivo Móvil
+            if ((int)balls[i].x >= (int)target.x && (int)balls[i].x < (int)target.x + 4 &&
+                (int)balls[i].y >= (int)target.y && (int)balls[i].y < (int)target.y + 2) {
+                target.active--; score += 50; balls[i].active = 0;
+                ammo += 2;
+                if (target.active <= 0) { level++; init_level(); }
+            }
+
+            // Colisión con Obstáculos
+            for (int j = 0; j < MAX_OBSTACLES; j++) {
+                if (obstacles[j].active && (int)balls[i].x >= (int)obstacles[j].x && 
+                    (int)balls[i].x < (int)obstacles[j].x + 2 && (int)balls[i].y == (int)obstacles[j].y) {
+                    obstacles[j].active = 0; balls[i].active = 0; score += 20;
+                    ammo += 1;
+                }
+            }
+
+            if (balls[i].x < 0 || balls[i].x >= 80) balls[i].vel_x *= -1;
+            if (balls[i].y >= 25 || balls[i].y < 0) balls[i].active = 0;
+        }
+
+        // 4. POWERUPS
+        for(int i=0; i<MAX_POWERUPS; i++) {
+            if(powerups[i].active) {
+                powerups[i].y += 0.08f;
+                if(powerups[i].y >= 24 && (int)powerups[i].x >= cannon_x-2 && (int)powerups[i].x <= cannon_x+2) {
+                    powerups[i].active = 0; ammo += 10;
+                }
+                if(powerups[i].y > 25) powerups[i].active = 0;
+            }
+        }
+
+        for (volatile int i = 0; i < 200000; i++); // Un poco más rápido para fluidez
+    }
+}
+
+void graphics_thread(void* arg) {
+    while(1) {
+        clear_buffer();
+        
+        // HUD mejorado
+        draw_text(1, 0, "BALAS:", C_WHITE); draw_number(8, 0, ammo, C_GREEN);
+        draw_text(15, 0, "POTENCIA [W-S]:", C_CYAN); draw_number(31, 0, (int)(power*10), C_WHITE);
+        draw_text(40, 0, "SCORE:", C_YELLOW); draw_number(47, 0, score, C_WHITE);
+        draw_text(60, 0, "OBJ HP:", C_RED); draw_number(68, 0, target.active, C_WHITE);
+
+        // 1. CÁLCULO DE DIRECCIÓN
+        float rad = (float)angle * 3.1415f / 180.0f;
+        float vx = cos_approx(rad); 
+        float vy = -sin_approx(rad);
+
+        // 2. DIBUJAR BARRIL DEL CAÑÓN (Asteriscos fijos)
+        for(int i = 1; i <= 3; i++) {
+            draw_char(cannon_x + (int)(vx * i), 24 + (int)(vy * i), '*', C_CYAN);
+        }
+        draw_text(cannon_x - 1, 24, "HMMH", C_BLUE);
+
+        // 3. DIBUJAR TRAYECTORIA (Puntos que escalan con la POTENCIA)
+        // Dibujamos una hilera de puntos que muestra el camino inicial
+        // La longitud de la guía depende de la variable 'power'
+        int guia_longitud = (int)(power * 8); 
+        for(int i = 4; i < 4 + guia_longitud; i += 2) {
+            int px = cannon_x + (int)(vx * i);
+            int py = 24 + (int)(vy * i);
+            draw_char(px, py, '.', C_GRAY);
+        }
+
+        // 4. DIBUJAR PROYECTILES ACTIVOS
+        for(int i = 0; i < MAX_BALLS; i++) {
+            if(balls[i].active) {
+                draw_char((int)balls[i].x, (int)balls[i].y, 'O', C_WHITE);
+            }
+        }
+
+        // 5. DIBUJAR POWERUPS
+        for(int i = 0; i < MAX_POWERUPS; i++) {
+            if(powerups[i].active) draw_char((int)powerups[i].x, (int)powerups[i].y, '?', C_MAGENT);
+        }
+
+        // 6. DIBUJAR OBJETIVO Y ENEMIGOS
+        if(target.active > 0) {
+            draw_text((int)target.x, (int)target.y, "####", C_GREEN);
+            draw_text((int)target.x, (int)target.y + 1, "####", C_GREEN);
         }
         
-        // Terminar hijo rápido
-        exit();
-    } else {
-        // Proceso padre - pequeña espera y continuar
-        for (i = 0; i < 50; i++) yield();
-    }
-}
-
-// TEST 10: sys_exit debe matar todos los threads del proceso
-void test10_thread_func(void* a) {
-    shared_counter++;
-    /* Simular trabajo corto */
-    int i;
-    for (i = 0; i < 10; i++) yield();
-}
-
-void test10_sys_exit_kills_threads() {
-    char msg[] = "TEST 10: sys_exit mata threads... ";
-    write(1, msg, strlen(msg));
-
-    int child = fork();
-    if (child < 0) {
-        char f[] = "FAIL (fork)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-
-    if (child == 0) {
-        /* Hijo: crear threads y terminar proceso con exit */
-        ThreadCreate(test10_thread_func, (void*)0);
-        ThreadCreate(test10_thread_func, (void*)0);
-
-        int i;
-        for (i = 0; i < 50; i++) yield();
-
-        exit(); /* No debe dejar threads vivos ni recursos sin liberar */
-    }
-
-    /* Padre: deja que el hijo ejecute y muera */
-    int i;
-    for (i = 0; i < 200; i++) yield();
-
-    char ok[] = "OK\n";
-    write(1, ok, strlen(ok));
-}
-
-// TEST 18: WaitForTick - esperar por tick de reloj
-volatile int tick_count = 0;
-
-void test18_waitfortick() {
-    char msg[] = "TEST 18: WaitForTick basico... ";
-    write(1, msg, strlen(msg));
-    
-    int start_time = gettime();
-    
-    // Esperar 5 ticks del reloj
-    int i;
-    for (i = 0; i < 5; i++) {
-        int ret = WaitForTick();
-        if (ret < 0) {
-            char f[] = "FAIL (WaitForTick error)\n";
-            write(1, f, strlen(f));
-            return;
+        for (int i = 0; i < MAX_OBSTACLES; i++) {
+            if (obstacles[i].active) {
+                draw_text((int)obstacles[i].x, (int)obstacles[i].y, "[]", C_GRAY);
+            }
         }
-        tick_count++;
-    }
-    
-    int end_time = gettime();
-    int elapsed = end_time - start_time;
-    
-    // Verificar que pasó tiempo (al menos 5 ticks)
-    if (elapsed >= 5 && tick_count == 5) {
-        char ok[] = "OK (5 ticks)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL (tiempo)\n";
-        write(1, f, strlen(f));
+
+        flush_buffer();
     }
 }
 
-// TEST 19: WaitForTick con múltiples threads
-volatile int thread_tick_count1 = 0;
-volatile int thread_tick_count2 = 0;
-volatile int thread_wait_done1 = 0;
-volatile int thread_wait_done2 = 0;
-
-void test19_thread1_func(void* a) {
-    int i;
-    for (i = 0; i < 3; i++) {
-        WaitForTick();
-        thread_tick_count1++;
-    }
-    thread_wait_done1 = 1;
-}
-
-void test19_thread2_func(void* a) {
-    int i;
-    for (i = 0; i < 3; i++) {
-        WaitForTick();
-        thread_tick_count2++;
-    }
-    thread_wait_done2 = 1;
-}
-
-void test19_waitfortick_threads() {
-    char msg[] = "TEST 19: WaitForTick con threads... ";
-    write(1, msg, strlen(msg));
-    
-    thread_tick_count1 = 0;
-    thread_tick_count2 = 0;
-    thread_wait_done1 = 0;
-    thread_wait_done2 = 0;
-    
-    int tid1 = ThreadCreate(test19_thread1_func, (void*)0);
-    int tid2 = ThreadCreate(test19_thread2_func, (void*)0);
-    
-    if (tid1 < 0 || tid2 < 0) {
-        char f[] = "FAIL (create)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    // Esperar a que ambos threads terminen
-    int timeout = 0;
-    while ((!thread_wait_done1 || !thread_wait_done2) && timeout < 500) {
-        yield();
-        timeout++;
-    }
-    
-    if (thread_wait_done1 && thread_wait_done2 && 
-        thread_tick_count1 == 3 && thread_tick_count2 == 3) {
-        char ok[] = "OK (ambos threads)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 11: KeyboardEvent básico - registrar handler
-
-volatile int key_event_count = 0;
-volatile char last_key = 0;
-
-void test11_keyboard_handler(char key, int pressed) {
-    last_key = key;
-    key_event_count++;
-}
-
-void test11_keyboard_basic() {
-    char msg[] = "TEST 11: KeyboardEvent basico... ";
-    write(1, msg, strlen(msg));
-    
-    int ret = KeyboardEvent(test11_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona una tecla...\n";
-    write(1, m, strlen(m));
-    
-    while(key_event_count == 0);
-    
-    char ok[] = "OK (evento recibido)\n";
-    write(1, ok, strlen(ok));
-}
-
-// TEST 12: Pila auxiliar separada de pila normal
-volatile int handler_ran = 0;
-
-void test12_keyboard_handler(char key, int pressed) {
-    // Usar pila del handler
-    volatile char handler_local[512];
-    int i;
-    for (i = 0; i < 512; i++) handler_local[i] = 0xBB;
-    
-    // Verificar escritura
-    for (i = 0; i < 512; i++) {
-        if (handler_local[i] != (char)0xBB) return;
-    }
-    handler_ran = 1;
-}
-
-void test12_separate_aux_stack() {
-    char msg[] = "TEST 12: Pila auxiliar separada... ";
-    write(1, msg, strlen(msg));
-    
-    // Poner algo en la pila principal
-    volatile char main_local[512];
-    int i;
-    for (i = 0; i < 512; i++) main_local[i] = 0xCC;
-    
-    handler_ran = 0;
-    
-    int ret = KeyboardEvent(test12_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona una tecla...\n";
-    write(1, m, strlen(m));
-    while (handler_ran == 0);
-    
-    // Verificar que la pila principal no se corrompió
-    int ok = 1;
-    for (i = 0; i < 512; i++) {
-        if (main_local[i] != (char)0xCC) ok = 0;
-    }
-    
-    if (ok) {
-        char ok_msg[] = "OK (pilas separadas)\n";
-        write(1, ok_msg, strlen(ok_msg));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 13: int 0x2b fuera de keyboard handler no hace nada
-void test13_interrupt_2b_outside() {
-    char msg[] = "TEST 13: int 0x2b fuera de handler... ";
-    write(1, msg, strlen(msg));
-    
-    interrupt_2b();
-    
-    char ok[] = "OK (no crash)\n";
-    write(1, ok, strlen(ok));
-}
-
-// TEST 14: KeyboardEvent con NULL debe fallar
-void test14_null_handler() {
-    char msg[] = "TEST 14: KeyboardEvent(NULL)... ";
-    write(1, msg, strlen(msg));
-    
-    int ret = KeyboardEvent(NULL);
-    
-    if (ret < 0) {
-        char ok[] = "OK (rechazado)\n";
-        write(1, ok, strlen(ok));
-    } else {
-        char f[] = "FAIL\n";
-        write(1, f, strlen(f));
-    }
-}
-
-// TEST 15: Write desde handler debe fallar
-volatile int write_in_handler_failed = 0;
-
-void test15_keyboard_handler(char key, int pressed) {
-    char msg[] = "handler intenta write\n";
-    int ret = write(1, msg, strlen(msg));
-    
-    if (ret < 0) {
-        write_in_handler_failed = 1;  // OK, write rechazado
-    } else {
-        write_in_handler_failed = 0;  // FAIL, write permitido
-    }
-}
-
-void test15_write_in_handler() {
-    char msg[] = "TEST 15: Write en handler prohibido... ";
-    write(1, msg, strlen(msg));
-    
-    write_in_handler_failed = 0;
-    
-    int ret = KeyboardEvent(test15_keyboard_handler);
-    if (ret < 0) {
-        char f[] = "FAIL (registro)\n";
-        write(1, f, strlen(f));
-        return;
-    }
-    
-    char m[] = "Presiona una tecla...\n";
-    write(1, m, strlen(m));
-    
-    while (write_in_handler_failed == 0);
-    
-    char ok[] = "OK (write rechazado)\n";
-    write(1, ok, strlen(ok));
-}
-
-// TEST 16: write a full screen frame through fd=10
-void test16_write_screen() {
-    interrupt_2b();  // asegúrate de no quedar marcado como in_kb_ev
-
-    int i;
-    for (i = 0; i < SCREEN_BYTES / 2; i++) {
-        screen_frame[i*2]   = 0x1E;   // color: yellow on blue-ish
-        screen_frame[i*2+1] = ' ';    // space by default
-    }
-    const char *text = "PANTALLA_TEST_OK";
-    for (i = 0; text[i] && i < 80; i++) {
-        screen_frame[i*2+1] = text[i];
-    }
-
-    int ret_full = write(10, screen_frame, sizeof(screen_frame));
-    int ret_over = write(10, screen_frame, sizeof(screen_frame) + 32);
-
-    test16_ok = (ret_full == sizeof(screen_frame) && ret_over < 0);
-    /* Imprimir resultado inmediato para que el usuario lo vea en consola */
-    char header[] = "=== Resultado Test 16 ===\n";
-    write(1, header, strlen(header));
-    if (test16_ok) {
-        char ok16[] = "TEST 16: OK (frame copiado, tamano exacto obligatorio)\n";
-        write(1, ok16, strlen(ok16));
-    } else {
-        char f16[] = "TEST 16: FAIL\n";
-        write(1, f16, strlen(f16));
-    }
-}
-
-// TEST 17: Calcular FPS escribiendo en pantalla
-void test17_screen_fps() {
-    interrupt_2b();  // limpiar posible estado de teclado pendiente
-
-    const int frames = 1000;
-    int start = gettime();   // ticks antes de pintar
-
-    int i, j;
-    for (i = 0; i < frames; i++) {
-        for (j = 0; j < SCREEN_BYTES / 2; j++) {
-            screen_frame[j*2]   = 0x1E;
-            screen_frame[j*2+1] = ' ';   // deja la pantalla limpia (azul)
-        }
-        int ret = write(10, screen_frame, SCREEN_BYTES);
-        if (ret != SCREEN_BYTES) {
-            char f[] = "FAIL (write)\n";
-            write(1, f, strlen(f));
-            return;
+void shoot() {
+    if (ammo <= 0) return;
+    for(int i=0; i<MAX_BALLS; i++) {
+        if(!balls[i].active) {
+            float rad = (float)angle * 3.1415f / 180.0f;
+            balls[i].x = (float)cannon_x; balls[i].y = 23.0f;
+            balls[i].vel_x = cos_approx(rad) * power;
+            balls[i].vel_y = -sin_approx(rad) * power;
+            balls[i].active = 1;
+            ammo--;
+            break;
         }
     }
-
-    int end = gettime();     // ticks despues de pintar
-    int elapsed = end - start;
-    if (elapsed <= 0) elapsed = 1;  // evitar division por cero
-
-    /* usando 18 ticks/seg */
-    int fps = (frames * TICKS_PER_SECOND) / elapsed;
-    char fps_str[16];
-    itoa(fps, fps_str);
-
-    test17_fps = fps;
-    test17_ok = (fps >= FPS_THRESHOLD);
-
-    /* Imprimir resultados de pantalla al final para que no los borren los frame dumps */
-    char header[] = "=== Resultado Test 17 ===\n";
-    write(1, header, strlen(header));
-
-    char prefix17[] = "TEST 17: ";
-    write(1, prefix17, strlen(prefix17));
-    write(1, fps_str, strlen(fps_str));
-    if (test17_ok) {
-        char ok17[] = " FPS OK\n";
-        write(1, ok17, strlen(ok17));
-    } else {
-        char f17[] = " FPS FAIL\n";
-        write(1, f17, strlen(f17));
-    }
 }
 
-int __attribute__ ((__section__(".text.main")))
-  main(void)
-{
-    char header[] = "\n=== Tests de Threads (Pilas Separadas) ===\n\n";
-    write(1, header, strlen(header));
-    
-    test1_create_destroy();
-    test2_shared_memory();
-    test3_tls_errno();
-    test4_parameters();
-    test5_stack_growth();
-    test6_multiple_threads();
-    test7_write_from_thread_stack();
-    test8_nested_threads();
-    test9_fork_copies_stack();
-    test10_sys_exit_kills_threads();
-    
-    char keyboard_header[] = "\n=== Tests de Keyboard Events ===\n\n";
-    write(1, keyboard_header, strlen(keyboard_header));
-    
-    test11_keyboard_basic();
-    test13_interrupt_2b_outside();
-    test14_null_handler();
-    test12_separate_aux_stack();
-    test15_write_in_handler();
+void k_event(char key, int pressed) {
+    if (!pressed) return;
+    if (key >= 'A' && key <= 'Z') key += 32;
 
-    char screen_header[] = "\n=== Tests de Pantalla ===\n\n";
-    write(1, screen_header, strlen(screen_header));
-    test16_write_screen();
-    test17_screen_fps();
-    
-    char time_header[] = "\n=== Tests de WaitForTick ===\n\n";
-    write(1, time_header, strlen(time_header));
-    
-    test18_waitfortick();
-    test19_waitfortick_threads();
-
-    char footer[] = "\n=== Tests completados ===\n";
-    write(1, footer, strlen(footer));
-
-    while(1) { }
+    if (key == 'a' && angle < 170) angle += 5;
+    if (key == 'd' && angle > 10)  angle -= 5;
+    if (key == 'w' && power < 2.5f) power += 0.1f;
+    if (key == 's' && power > 0.5f) power -= 0.1f;
+    if (key == 'q' && cannon_x > 3) cannon_x -= 3;
+    if (key == 'e' && cannon_x < 76) cannon_x += 3;
+    if (key == 'x') shoot(); // CAMBIADO A TECLA 'X'
 }
 
+int __attribute__ ((__section__(".text.main"))) main(void) {
+    init_level();
+    KeyboardEvent(k_event);
+    ThreadCreate(game_thread, 0);
+    ThreadCreate(graphics_thread, 0);
+    while(1);
+}
