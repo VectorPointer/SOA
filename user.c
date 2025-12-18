@@ -395,6 +395,99 @@ void test10_sys_exit_kills_threads() {
     write(1, ok, strlen(ok));
 }
 
+// TEST 18: WaitForTick - esperar por tick de reloj
+volatile int tick_count = 0;
+
+void test18_waitfortick() {
+    char msg[] = "TEST 18: WaitForTick basico... ";
+    write(1, msg, strlen(msg));
+    
+    int start_time = gettime();
+    
+    // Esperar 5 ticks del reloj
+    int i;
+    for (i = 0; i < 5; i++) {
+        int ret = WaitForTick();
+        if (ret < 0) {
+            char f[] = "FAIL (WaitForTick error)\n";
+            write(1, f, strlen(f));
+            return;
+        }
+        tick_count++;
+    }
+    
+    int end_time = gettime();
+    int elapsed = end_time - start_time;
+    
+    // Verificar que pasó tiempo (al menos 5 ticks)
+    if (elapsed >= 5 && tick_count == 5) {
+        char ok[] = "OK (5 ticks)\n";
+        write(1, ok, strlen(ok));
+    } else {
+        char f[] = "FAIL (tiempo)\n";
+        write(1, f, strlen(f));
+    }
+}
+
+// TEST 19: WaitForTick con múltiples threads
+volatile int thread_tick_count1 = 0;
+volatile int thread_tick_count2 = 0;
+volatile int thread_wait_done1 = 0;
+volatile int thread_wait_done2 = 0;
+
+void test19_thread1_func(void* a) {
+    int i;
+    for (i = 0; i < 3; i++) {
+        WaitForTick();
+        thread_tick_count1++;
+    }
+    thread_wait_done1 = 1;
+}
+
+void test19_thread2_func(void* a) {
+    int i;
+    for (i = 0; i < 3; i++) {
+        WaitForTick();
+        thread_tick_count2++;
+    }
+    thread_wait_done2 = 1;
+}
+
+void test19_waitfortick_threads() {
+    char msg[] = "TEST 19: WaitForTick con threads... ";
+    write(1, msg, strlen(msg));
+    
+    thread_tick_count1 = 0;
+    thread_tick_count2 = 0;
+    thread_wait_done1 = 0;
+    thread_wait_done2 = 0;
+    
+    int tid1 = ThreadCreate(test19_thread1_func, (void*)0);
+    int tid2 = ThreadCreate(test19_thread2_func, (void*)0);
+    
+    if (tid1 < 0 || tid2 < 0) {
+        char f[] = "FAIL (create)\n";
+        write(1, f, strlen(f));
+        return;
+    }
+    
+    // Esperar a que ambos threads terminen
+    int timeout = 0;
+    while ((!thread_wait_done1 || !thread_wait_done2) && timeout < 500) {
+        yield();
+        timeout++;
+    }
+    
+    if (thread_wait_done1 && thread_wait_done2 && 
+        thread_tick_count1 == 3 && thread_tick_count2 == 3) {
+        char ok[] = "OK (ambos threads)\n";
+        write(1, ok, strlen(ok));
+    } else {
+        char f[] = "FAIL\n";
+        write(1, f, strlen(f));
+    }
+}
+
 // TEST 11: KeyboardEvent básico - registrar handler
 
 volatile int key_event_count = 0;
@@ -651,6 +744,12 @@ int __attribute__ ((__section__(".text.main")))
     test16_write_screen();
     test17_screen_fps();
     
+    char time_header[] = "\n=== Tests de WaitForTick ===\n\n";
+    write(1, time_header, strlen(time_header));
+    
+    test18_waitfortick();
+    test19_waitfortick_threads();
+
     char footer[] = "\n=== Tests completados ===\n";
     write(1, footer, strlen(footer));
 

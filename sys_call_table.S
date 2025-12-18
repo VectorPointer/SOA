@@ -30,7 +30,7 @@ ENTRY (sys_call_table)
 	.long sys_ni_syscall	//25
 	.long sys_ni_syscall	//26
 	.long sys_ni_syscall	//27
-	.long sys_ni_syscall	//28
+	.long sys_wait_for_tick //28
 	.long sys_ni_syscall	//29
 	.long sys_ni_syscall	//30
 	.long sys_ni_syscall	//31

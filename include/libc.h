@@ -44,4 +44,6 @@ void keyboard_event_wrapper(void (*func)(char key, int pressed), char key, int p
 
 void interrupt_2b(void);  // Hacer int 0x2b desde usuario
 
+int WaitForTick(void);
+
 #endif  /* __LIBC_H__ */

@@ -162,3 +162,15 @@ ENTRY(KeyboardEvent)
 ENTRY(interrupt_2b)
     int $0x2b
     ret
+
+
+/* int WaitForTick */
+ENTRY(WaitForTick)
+	pushl %ebp
+	movl %esp, %ebp
+	movl $28, %eax
+	call syscall_sysenter
+	test %eax, %eax
+	js nok	// if (eax < 0) -> 
+	popl %ebp
+	ret

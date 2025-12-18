@@ -530,3 +530,15 @@ int sys_keyboard_event(void (*func)(char key, int pressed), void (*keyboard_even
     
     return 0;
 }
+
+int sys_wait_for_tick() {
+    if (current()->in_kb_ev) return -EINPROGRESS;
+    
+    update_process_state_rr(current(), &clkqueue);
+    
+    /* Force a context switch to another thread */
+    sched_next_rr();
+    
+    /* This will return after being unblocked by the clock interrupt */
+    return 0;
+}

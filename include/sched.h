@@ -62,6 +62,7 @@ extern unsigned long task1_user_esp;  /* ESP inicial de task1 en su slot de pila
 
 extern struct list_head freequeue;
 extern struct list_head readyqueue;
+extern struct list_head clkqueue;
 
 /* Inicialitza les dades del proces inicial */
 void init_task1(void);
@@ -71,6 +72,8 @@ void init_idle(void);
 void init_sched(void);
 
 void schedule(void);
+
+void handle_clkqueue(void);
 
 struct task_struct * current();
 

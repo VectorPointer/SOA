@@ -33,6 +33,8 @@ extern struct list_head blocked;
 struct list_head freequeue;
 // Ready queue
 struct list_head readyqueue;
+// Clock queue
+struct list_head clkqueue;
 
 void init_stats(struct stats *s)
 {
@@ -147,12 +149,24 @@ void sched_next_rr(void)
 
 void schedule()
 {
+  handle_clkqueue();
   update_sched_data_rr();
   if (needs_sched_rr())
   {
     update_process_state_rr(current(), &readyqueue);
     sched_next_rr();
   }
+}
+
+void handle_clkqueue() {
+  while (!list_empty(&clkqueue)) {
+    struct list_head *first = list_first(&clkqueue);
+    list_del(first);
+    struct task_struct *t = list_head_to_task_struct(first);
+    t->state = ST_RUN;  // necesario para el update_process_state
+    update_process_state_rr(t, &readyqueue);
+  }
+
 }
 
 void init_idle (void)
@@ -253,6 +267,7 @@ void init_sched()
 {
   init_freequeue();
   INIT_LIST_HEAD(&readyqueue);
+  INIT_LIST_HEAD(&clkqueue);
 }
 
 struct task_struct* current()
