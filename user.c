@@ -64,11 +64,8 @@ struct obj target;
 #define C_MAGENT 0x0D
 
 float cos_approx(float x) {
-    // Normalizar a rango [0, 2*PI]
     while (x < 0) x += 6.2832f;
     while (x > 6.2832f) x -= 6.2832f;
-    
-    // Serie de Taylor mejorada con más términos
     float x2 = x * x;
     float x4 = x2 * x2;
     float x6 = x4 * x2;
@@ -76,11 +73,8 @@ float cos_approx(float x) {
 }
 
 float sin_approx(float x) {
-    // Normalizar a rango [0, 2*PI]
     while (x < 0) x += 6.2832f;
     while (x > 6.2832f) x -= 6.2832f;
-    
-    // Serie de Taylor mejorada con más términos
     float x2 = x * x;
     float x3 = x2 * x;
     float x5 = x3 * x2;
@@ -96,7 +90,6 @@ int max(int a, int b) { return (a > b)? a : b; }
 int min(int a, int b) { return (a < b)? a : b; }
 int abs(int a) { return (a > 0)? a : -a; }
 float abs_f(float a) { return (a > 0)? a : -a; }
-// ini <= a < fi
 int in_between(int a, int ini, int fi) { return (ini <= a && a < fi); }
 int x_OK(int x) { return in_between(x, 0, COLS); }
 int y_OK(int y) { return in_between(y, 0, ROWS); }
@@ -145,11 +138,11 @@ void update_fps() {
 
 void draw_hud() {
     draw_text(1, 0, "LVL:", C_WHITE);       draw_number(5, 0, level, C_YELLOW);
-    draw_text(10, 0, "AMMO:", C_WHITE);    draw_number(15, 0, ammo, (ammo < 3) ? C_RED : C_GREEN);
-    draw_text(22, 0, "PWR:", C_CYAN);      draw_number(26, 0, (int)(power*10), C_WHITE);
-    draw_text(35, 0, "SCORE:", C_YELLOW);  draw_number(42, 0, score, C_WHITE);
-    draw_text(55, 0, "BAKA HP:", C_RED);   draw_number(64, 0, target.active, C_WHITE);
-    draw_text(70, 0, "FPS:", C_CYAN);      draw_number(74, 0, fps, C_WHITE);
+    draw_text(10, 0, "AMMO:", C_WHITE);     draw_number(15, 0, ammo, (ammo < 3) ? C_RED : C_GREEN);
+    draw_text(22, 0, "PWR:", C_CYAN);       draw_number(26, 0, (int)(power*10), C_WHITE);
+    draw_text(35, 0, "SCORE:", C_YELLOW);   draw_number(42, 0, score, C_WHITE);
+    draw_text(55, 0, "BAKA HP:", C_RED);    draw_number(64, 0, target.active, C_WHITE);
+    draw_text(70, 0, "FPS:", C_CYAN);       draw_number(74, 0, fps, C_WHITE);
 }
 
 void draw_cannon_barrel(float vx, float vy) {
@@ -170,9 +163,9 @@ void draw_cannon_trajectory(float vx, float vy) {
 }
 
 void draw_cannon_base() {
-    draw_char(cannon_x - 1, 24, '#', C_CYAN);
-    draw_char(cannon_x,     24, 'A', C_WHITE);
-    draw_char(cannon_x + 1, 24, '#', C_CYAN);
+    draw_char(cannon_x - 1, ROWS - 1, '#', C_CYAN);
+    draw_char(cannon_x,     ROWS - 1, 'A', C_WHITE);
+    draw_char(cannon_x + 1, ROWS - 1, '#', C_CYAN);
 }
 
 void draw_cannon() {
@@ -223,6 +216,7 @@ void draw_entities() {
     draw_cannon();
     draw_target();
     draw_obstacles();
+    draw_balls();
 }
 
 void draw_game_over() {
@@ -267,14 +261,12 @@ void initialize_game() {
     setup_entities();
 }
 
-// moves the ball based on velocity and checks collisions in between
 void move_ball(struct obj* ball) {
     if (!ball->active) return;
     
     float new_x = ball->x + ball->vel_x;
     float new_y = ball->y + ball->vel_y;
 
-    // Comprobar colisiones en el recorrido (interpolación lineal)
     int steps = (int)(ball->vel_x * ball->vel_x + ball->vel_y * ball->vel_y) + 1;
     steps = max(steps, BALL_X_HITBOX);
 
@@ -284,11 +276,11 @@ void move_ball(struct obj* ball) {
         int check_x = (int)(ball->x + (new_x - ball->x) * t);
         int check_y = (int)(ball->y + (new_y - ball->y) * t);
 
-        // Colisión con target
         if (in_between(check_x, target.x, target.x + TARGET_X_HITBOX) && in_between(check_y, target.y, target.y + TARGET_Y_HITBOX)) {
             target.active--;
             score += 50;
             ball->active = 0;
+            balls_in_air--;
             if (target.active <= 0) {
                 level++;
                 ammo += 5;
@@ -298,7 +290,6 @@ void move_ball(struct obj* ball) {
             break;
         }
 
-        // Colisión con obstáculos
         for (int j = 0; j < MAX_OBSTACLES && !collision_found; j++) {
             if (!obstacles[j].active) break;
             int obs_x = obstacles[j].x;
@@ -312,6 +303,7 @@ void move_ball(struct obj* ball) {
                 }
                 obstacles[j].active = 0;
                 ball->active = 0;
+                balls_in_air--;
                 collision_found = 1;
                 break;
             }
@@ -320,7 +312,6 @@ void move_ball(struct obj* ball) {
 
     if (!ball->active) return;
 
-    // Rebotes y límites con seguridad
     if (ball->x < 0) {
         ball->x = 0;
         ball->vel_x = -ball->vel_x;
@@ -329,13 +320,15 @@ void move_ball(struct obj* ball) {
         ball->x = 78.5f;
         ball->vel_x = -ball->vel_x;
     }
+    // Salir de la pantalla
     if (ball->y >= 25 || ball->y < 0) {
         ball->active = 0;
+        balls_in_air--;
     }
 
     ball->x = new_x;
     ball->y = new_y;
-    ball->vel_y += GRAVITY; // gravedad
+    ball->vel_y += GRAVITY; 
 }
 
 void move(struct obj* obs, int x_hitbox, int y_hitbox) {
@@ -348,8 +341,6 @@ void move(struct obj* obs, int x_hitbox, int y_hitbox) {
         obs->vel_x = -abs_f(obs->vel_x);
     }
     else obs->x = final_x;
-    
-
 }
 
 void move_obstacle(struct obj* o) { move(o, OBSTACLES_X_HITBOX, OBSTACLES_Y_HITBOX); }
@@ -409,7 +400,7 @@ void fire_ball() {
 
 void k_event(char key, int pressed) {
     if (!pressed) return;
-    if (key >= 'A' && key <= 'Z') key += 'Z' - 'A';
+    if (key >= 'A' && key <= 'Z') key += 'a' - 'A'; 
 
     if (game_state == STATE_PLAYING) {
         if (key == 'a' && angle < MAX_ANGLE) angle += ANGLE_INC;
