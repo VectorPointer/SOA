@@ -40,7 +40,7 @@ struct obj {
 #define MIN_ANGLE 30
 #define ANGLE_INC 5
 
-#define MAX_POWER 3.0f
+#define MAX_POWER 2.5f
 #define MIN_POWER 1.5f
 #define POWER_INC 0.1f
 
@@ -147,18 +147,13 @@ void draw_hud() {
 
 void draw_cannon_barrel(float vx, float vy) {
     for(int i = 1; i <= 3; i++) {
-        int tx = cannon_x + (int)(vx * (float)i);
-        int ty = 24 + (int)(vy * (float)i);
-        draw_char(tx, ty, '*', C_CYAN);
+        draw_char(cannon_x + (int)(vx * i), 24 + (int)(vy * i), '*', C_CYAN);
     }
 }
 
 void draw_cannon_trajectory(float vx, float vy) {
-    int traj_len = max(4 + (int)(power * 5.0f), 30);
-    for(int i = 4; i < traj_len; i += 2) {
-        int px = cannon_x + (int)(vx * (float)i);
-        int py = 24 + (int)(vy * (float)i);
-        draw_char(px, py, '.', C_WHITE);
+    for(int i = 4; i < (int)(5*power); i += 2) {
+        draw_char(cannon_x + (int)(vx * i), 24 + (int)(vy * i), '.', C_WHITE);
     }
 }
 
@@ -261,90 +256,110 @@ void initialize_game() {
     setup_entities();
 }
 
-void move_ball(struct obj* ball) {
-    if (!ball->active) return;
-    
-    float new_x = ball->x + ball->vel_x;
-    float new_y = ball->y + ball->vel_y;
-
-    int steps = (int)(ball->vel_x * ball->vel_x + ball->vel_y * ball->vel_y) + 1;
-    steps = max(steps, BALL_X_HITBOX);
-
-    int collision_found = 0;
-    for (int step = 0; step <= steps && !collision_found; step++) {
-        float t = (float)step / (float)steps;
-        int check_x = (int)(ball->x + (new_x - ball->x) * t);
-        int check_y = (int)(ball->y + (new_y - ball->y) * t);
-
-        if (in_between(check_x, target.x, target.x + TARGET_X_HITBOX) && in_between(check_y, target.y, target.y + TARGET_Y_HITBOX)) {
-            target.active--;
-            score += 50;
-            ball->active = 0;
-            balls_in_air--;
-            if (target.active <= 0) {
-                level++;
-                ammo += 5;
-                setup_entities();
-            }
-            collision_found = 1;
-            break;
+int check_collisions(struct obj* ball, int x, int y) {
+    // 1. Colisión con el Objetivo (BAKA)
+    if (in_between(x, target.x, target.x + TARGET_X_HITBOX) && 
+        in_between(y, target.y, target.y + TARGET_Y_HITBOX)) {
+        target.active--;
+        score += 50;
+        if (target.active <= 0) {
+            level++;
+            ammo += 5;
+            setup_entities();
         }
+        return 1; // Colisión detectada
+    }
 
-        for (int j = 0; j < MAX_OBSTACLES && !collision_found; j++) {
-            if (!obstacles[j].active) break;
-            int obs_x = obstacles[j].x;
-            int obs_y = obstacles[j].y;
-            if (in_between(check_x, obs_x, obs_x + OBSTACLES_X_HITBOX) && in_between(check_y, obs_y, obs_y + OBSTACLES_Y_HITBOX)) {
-                if (obstacles[j].type == 1) {
-                    ammo += 5;
-                    score += 120;
-                } else {
-                    score += 20;
-                }
-                obstacles[j].active = 0;
-                ball->active = 0;
-                balls_in_air--;
-                collision_found = 1;
-                break;
-            }
+    // 2. Colisión con Obstáculos
+    for (int j = 0; j < MAX_OBSTACLES; j++) {
+        if (!obstacles[j].active) continue;
+        
+        int ox = obstacles[j].x;
+        int oy = obstacles[j].y;
+        if (in_between(x, ox, ox + OBSTACLES_X_HITBOX) && 
+            in_between(y, oy, oy + OBSTACLES_Y_HITBOX)) {
+            
+            if (obstacles[j].type == 1) { ammo += 5; score += 120; }
+            else { score += 20; }
+            
+            obstacles[j].active = 0;
+            return 1; // Colisión detectada
         }
     }
+    return 0;
+}
 
-    if (!ball->active) return;
+void handle_boundaries(struct obj* ball) {
+    // Rebote lateral
+    if (ball->x < 0) { ball->x = 0; ball->vel_x *= -1; }
+    if (ball->x >= COLS) { ball->x = COLS - 1; ball->vel_x *= -1; }
 
-    if (ball->x < 0) {
-        ball->x = 0;
-        ball->vel_x = -ball->vel_x;
-    }
-    if (ball->x >= 79) {
-        ball->x = 78.5f;
-        ball->vel_x = -ball->vel_x;
-    }
-    // Salir de la pantalla
-    if (ball->y >= 25 || ball->y < 0) {
+    // Salida por arriba o abajo
+    if (ball->y > ROWS || ball->y < 0) {
         ball->active = 0;
         balls_in_air--;
     }
-
-    ball->x = new_x;
-    ball->y = new_y;
-    ball->vel_y += GRAVITY; 
 }
 
-void move(struct obj* obs, int x_hitbox, int y_hitbox) {
-    float final_x = obs->x + obs->vel_x;
-    if (final_x < 1) {
-        obs->x = 0;
-        obs->vel_x = abs_f(obs->vel_x);
-    } else if (final_x > COLS - OBSTACLES_X_HITBOX) {
-        obs->x = COLS - 1;
-        obs->vel_x = -abs_f(obs->vel_x);
+void move_ball(struct obj* ball) {
+    if (!ball->active) return;
+
+    float next_x = ball->x + ball->vel_x;
+    float next_y = ball->y + ball->vel_y;
+
+    // Sub-pasos para colisiones precisas (Bullet physics básica)
+    int steps = max(((int)abs_f(ball->vel_x))/BALL_X_HITBOX, ((int)abs_f(ball->vel_y))/BALL_Y_HITBOX) + 1;
+    
+    for (int s = 0; s <= steps; s++) {
+        float t = (float)s / (float)steps;
+        int cx = (int)(ball->x + (next_x - ball->x) * t);
+        int cy = (int)(ball->y + (next_y - ball->y) * t);
+
+        if (check_collisions(ball, cx, cy)) {
+            ball->active = 0;
+            balls_in_air--;
+            return;
+        }
     }
-    else obs->x = final_x;
+
+    // Actualizar posición y física
+    ball->x = next_x;
+    ball->y = next_y;
+    ball->vel_y += GRAVITY;
+
+    handle_boundaries(ball);
 }
 
-void move_obstacle(struct obj* o) { move(o, OBSTACLES_X_HITBOX, OBSTACLES_Y_HITBOX); }
-void move_target() { if (target.active) move(&target, TARGET_X_HITBOX, TARGET_Y_HITBOX); }
+void move(struct obj* o, int width) {
+    if (o->vel_x == 0) return;
+
+    int dx = (int)o->vel_x;
+    
+    // Si la velocidad es pequeña (entre -1 y 1), forzamos el paso a 1 o -1
+    if (dx == 0 && o->vel_x != 0) {
+        dx = (o->vel_x > 0) ? 1 : -1;
+    }
+
+    int next_x = o->x + dx;
+    
+    if (next_x < 0) {
+        o->x = 0;
+        o->vel_x = abs_f(o->vel_x);
+    } else if (next_x > COLS - width) {
+        o->x = COLS - width;
+        o->vel_x = -abs_f(o->vel_x);
+    } else {
+        o->x = next_x;
+    }
+}
+
+void move_obstacle(struct obj* o) { 
+    move(o, OBSTACLES_X_HITBOX); 
+}
+
+void move_target() { 
+    if (target.active) move(&target, TARGET_X_HITBOX); 
+}
 
 void move_obstacles() {
     for (int i = 0; i < MAX_OBSTACLES; i++) 
