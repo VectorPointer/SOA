@@ -50,12 +50,18 @@ void keyboard_routine()
   char key = char_map[c & 0x7f];
   int pressed = !(c & 0x80);
 
+  /* Solo atendemos interrupciones de teclado recibidas desde modo usuario.
+     Si la IRQ llega mientras estamos en modo kernel (p.ej. dentro de una syscall),
+     la pila guardada no contiene SS/ESP de usuario y los offsets usados abajo se
+     romperían, provocando retornos a direcciones inválidas y page faults. */
+  union task_union *uc = (union task_union*)current();
+  if (uc->stack[KERNEL_STACK_SIZE - 1] != __USER_DS) return;
+
   if (current()->in_kb_ev) return;
   if (current()->kb_ev == NULL) return;
   current()->in_kb_ev = 1;
   
   /* Obtener union task_union del proceso actual para acceder a su kernel stack */
-  union task_union *uc = (union task_union*)current();
   
   /* GUARDAR CONTEXTO ORIGINAL ANTES DE MODIFICARLO */
   current()->user_esp = uc->stack[KERNEL_STACK_SIZE - 2];
