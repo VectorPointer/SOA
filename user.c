@@ -9,7 +9,7 @@
 
 #define STATE_PLAYING 0
 #define STATE_GAMEOVER 1
-volatile int game_state;
+#define STATE_READY 2
 
 typedef struct { unsigned char color; char character; } ScreenCell;
 volatile ScreenCell screen_buffer[COLS * ROWS];
@@ -41,6 +41,7 @@ struct obj {
 #define MIN_POWER 15
 #define POWER_INC 1
 
+volatile int game_state;
 volatile int level;
 volatile int score;
 volatile int ammo;
@@ -89,9 +90,7 @@ float sin_approx(float x) {
     return x - (x3 / 6.0f) + (x5 / 120.0f) - (x7 / 5040.0f);
 }
 
-float radians(float x) {
-    return x * 3.14159f / 180.0f;
-}
+float radians(float x) { return x * 3.14159f / 180.0f; }
 
 int max(int a, int b) { return (a > b)? a : b; }
 int min(int a, int b) { return (a < b)? a : b; }
@@ -422,9 +421,8 @@ void game_play() {
 
 void game_thread() {
     while(1) {
-        if (game_state == STATE_PLAYING) {
-            game_play();
-        }
+        if (game_state == STATE_PLAYING) game_play();
+        else if (game_state == STATE_READY) initialize_game();
         WaitForTick();
     }
 }
@@ -460,18 +458,19 @@ void k_event(char key, int pressed) {
     if (key >= 'A' && key <= 'Z') key += 'a' - 'A'; 
 
     if (game_state == STATE_PLAYING) {
-        if (key == 'a' && angle < MAX_ANGLE) angle += ANGLE_INC;
-        if (key == 'd' && angle > MIN_ANGLE)  angle -= ANGLE_INC;
+        if (key == 'a' && angle <= MAX_ANGLE + ANGLE_INC) angle += ANGLE_INC;
+        if (key == 'd' && angle >= MIN_ANGLE + ANGLE_INC)  angle -= ANGLE_INC;
         
-        if (key == 'w' && power < MAX_POWER) power += POWER_INC;
-        if (key == 's' && power > MIN_POWER) power -= POWER_INC;
+        if (key == 'w' && power <= MAX_POWER + POWER_INC) power += POWER_INC;
+        if (key == 's' && power >= MIN_POWER + POWER_INC) power -= POWER_INC;
         
         if (key == 'x' && ammo > 0) fire_ball();
-    } else if (key == 'r') initialize_game();
+    } else if (key == 'r') game_state = STATE_READY;
 }
 
 int __attribute__ ((__section__(".text.main"))) main(void) {
     initialize_game();
+    WaitForTick();  // Si no se pone pueden haber dataraces
     KeyboardEvent(k_event);
     ThreadCreate(graphics_thread, 0);
     game_thread();
