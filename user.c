@@ -48,6 +48,8 @@ volatile int angle;
 volatile int power; 
 volatile int cannon_x;
 
+volatile int updating = 0;
+
 volatile struct obj balls[MAX_BALLS];
 volatile struct obj obstacles[MAX_OBSTACLES];
 volatile struct obj target;
@@ -422,7 +424,9 @@ void game_play() {
 void game_thread() {
     while(1) {
         if (game_state == STATE_PLAYING) {
+            updating = 1;
             game_play();
+            updating = 0;
         }
         WaitForTick();
     }
@@ -431,14 +435,16 @@ void game_thread() {
 void graphics_thread(void* arg) {
     fps_start_time = gettime();
     while(1) {
-        clear_buffer();
-        if (game_state == STATE_PLAYING) {
-            draw_hud();
-            draw_entities();
-            draw_impacts();
-        } else draw_game_over();
-        flush_buffer();
-        update_fps();
+        if (!updating) {
+            clear_buffer();
+            if (game_state == STATE_PLAYING) {
+                draw_hud();
+                draw_entities();
+                draw_impacts();
+            } else draw_game_over();
+            flush_buffer();
+            update_fps();
+        }
     }
 }
 
