@@ -15,7 +15,9 @@ typedef struct { unsigned char color; char character; } ScreenCell;
 volatile ScreenCell screen_buffer[COLS * ROWS];
 
 #define TICKS_PER_SECOND 18
-volatile int fps, frame_count, fps_start_time;
+volatile int fps;
+volatile int frame_count;
+volatile int fps_start_time;
 
 struct obj {
     float x, y;
@@ -276,6 +278,7 @@ void initialize_game() {
     level = 1; score = 0; ammo = 10; power = (MAX_POWER + MIN_POWER)/2; angle = 90; cannon_x = 40;
     game_state = STATE_PLAYING;
     setup_entities();
+    WaitForTick();  // Si no se pone pueden haber dataraces
 }
 
 void move_impact_timer() {
@@ -470,7 +473,6 @@ void k_event(char key, int pressed) {
 
 int __attribute__ ((__section__(".text.main"))) main(void) {
     initialize_game();
-    WaitForTick();  // Si no se pone pueden haber dataraces
     KeyboardEvent(k_event);
     ThreadCreate(graphics_thread, 0);
     game_thread();
