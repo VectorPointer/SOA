@@ -1,0 +1,632 @@
+================================================================================
+                    DOCUMENTACIÓN DEL JUEGO EN ZeOS
+================================================================================
+
+Este documento describe la implementación del juego de disparos integrado en el
+sistema operativo ZeOS. El juego utiliza las capacidades de threads, manejo de
+teclado, temporización y renderizado en pantalla del sistema.
+
+================================================================================
+1. DESCRIPCIÓN GENERAL DEL JUEGO
+================================================================================
+
+El juego es un shooter tipo Angry Birds donde el jugador controla un cañón que
+debe destruir un objetivo móvil ("BAKA") superando obstáculos. El jugador ajusta
+el ángulo y potencia del disparo para lanzar bolas que interactúan con física
+de gravedad y colisiones.
+
+Características principales:
+- Sistema de niveles progresivos con dificultad creciente
+- Física realista con gravedad y trayectorias parabólicas
+- Obstáculos móviles (normales y bonificadores)
+- Sistema de puntuación y munición limitada
+- Renderizado de doble buffer para gráficos fluidos
+- Arquitectura multithreading (lógica y gráficos separados)
+
+================================================================================
+2. ESTRUCTURAS DE DATOS PRINCIPALES
+================================================================================
+
+2.1 ScreenCell (user.c)
+-----------------------
+Buffer de pantalla para renderizado:
+
+    typedef struct { 
+        unsigned char color; 
+        char character; 
+    } ScreenCell;
+    
+    volatile ScreenCell screen_buffer[COLS * ROWS];
+
+COLS = 80, ROWS = 25 (pantalla de texto VGA estándar)
+El buffer es volátil porque es compartido entre threads.
+
+
+2.2 struct obj (user.c)
+-----------------------
+Estructura genérica para entidades del juego:
+
+    struct obj {
+        float x, y;          // Posición (coordenadas de pantalla)
+        float vel_x, vel_y;  // Velocidad (píxeles por frame)
+        int active;          // Estado activo (para bolas y obstáculos)
+                            // Para target: número de hits restantes (HP)
+        int type;           // Tipo de objeto (0: normal, 1: bonificador)
+    };
+
+Arrays de entidades:
+    volatile struct obj balls[MAX_BALLS];         // MAX_BALLS = 5
+    volatile struct obj obstacles[MAX_OBSTACLES]; // MAX_OBSTACLES = 30
+    volatile struct obj target;                   // Objetivo único
+
+
+2.3 struct effect (user.c)
+--------------------------
+Efectos visuales temporales (impactos):
+
+    struct effect {
+        int x, y;       // Posición del impacto
+        int timer;      // Frames restantes de duración
+        int active;     // Si el efecto está activo
+    };
+    
+    volatile struct effect impacts[MAX_IMPACTS];  // MAX_IMPACTS = MAX_BALLS
+    
+IMPACT_LIFETIME = 10 frames
+
+
+2.4 Variables de Estado del Juego
+----------------------------------
+    volatile int game_state;   // STATE_PLAYING, STATE_GAMEOVER, STATE_READY
+    volatile int level;        // Nivel actual (1+)
+    volatile int score;        // Puntuación acumulada
+    volatile int ammo;         // Munición restante
+    volatile int angle;        // Ángulo del cañón (grados)
+    volatile int power;        // Potencia del disparo
+    volatile int cannon_x;     // Posición X del cañón
+    
+Todas son volátiles por acceso multithreading.
+
+================================================================================
+3. CONSTANTES Y PARÁMETROS DEL JUEGO
+================================================================================
+
+3.1 Hitboxes de Colisiones
+---------------------------
+    BALL_X_HITBOX = 1
+    BALL_Y_HITBOX = 1
+    OBSTACLES_X_HITBOX = 3
+    OBSTACLES_Y_HITBOX = 1
+    TARGET_X_HITBOX = 8
+    TARGET_Y_HITBOX = 3
+
+3.2 Física del Juego
+--------------------
+    GRAVITY = 0.035f              // Aceleración vertical por frame
+    BALL_START_ROW = 23.0f        // Fila de inicio de las bolas
+
+3.3 Controles del Cañón
+-----------------------
+    MAX_ANGLE = 150°              // Ángulo máximo (izquierda)
+    MIN_ANGLE = 30°               // Ángulo mínimo (derecha)
+    ANGLE_INC = 5°                // Incremento de ajuste
+    
+    MAX_POWER = 25                // Potencia máxima
+    MIN_POWER = 15                // Potencia mínima
+    POWER_INC = 1                 // Incremento de ajuste
+
+3.4 Temporización
+-----------------
+    TICKS_PER_SECOND = 18         // Ticks del sistema por segundo
+    FPS tracking cada 100 frames
+
+3.5 Colores (VGA text mode)
+---------------------------
+    C_RED    = 0x0C
+    C_GREEN  = 0x0A
+    C_YELLOW = 0x0E
+    C_WHITE  = 0x0F
+    C_CYAN   = 0x0B
+    C_MAGENT = 0x0D
+
+================================================================================
+4. ARQUITECTURA DEL SISTEMA
+================================================================================
+
+4.1 Modelo Multithreading
+--------------------------
+El juego utiliza dos threads principales:
+
+THREAD PRINCIPAL (main thread):
+    - Ejecuta game_thread() en un loop infinito
+    - Actualiza lógica del juego (física, colisiones, movimiento)
+    - Se sincroniza con WaitForTick() para timing consistente
+    
+THREAD GRÁFICO:
+    - Ejecuta graphics_thread() en un loop infinito
+    - Renderiza el frame actual en el buffer
+    - Hace flush del buffer a pantalla
+    - Calcula FPS
+    - No se sincroniza explícitamente (renderiza lo más rápido posible)
+
+Separación de concerns:
+    game_thread()     → Lógica y física del juego
+    graphics_thread() → Renderizado y presentación
+
+Esta arquitectura permite que la lógica del juego corra a 18 FPS (ticks del
+sistema) mientras que los gráficos pueden renderizar más rápido, dando una
+sensación más fluida.
+
+
+4.2 Flujo de Ejecución Principal
+---------------------------------
+    int main(void) {
+        initialize_game();           // Inicializar estado
+        WaitForTick();              // Evitar data races iniciales
+        KeyboardEvent(k_event);     // Registrar handler de teclado
+        ThreadCreate(graphics_thread, 0);  // Crear thread gráfico
+        game_thread();              // Loop principal (nunca retorna)
+        return 0;
+    }
+
+Nota: WaitForTick() inicial es crítico para evitar condiciones de carrera
+entre la inicialización y el primer frame gráfico.
+
+================================================================================
+5. SISTEMA DE RENDERIZADO
+================================================================================
+
+5.1 Double Buffering
+--------------------
+El sistema usa double buffering para evitar flickering:
+
+    1. clear_buffer()   → Limpia el buffer completo
+    2. draw_*()         → Dibuja en el buffer
+    3. flush_buffer()   → Escribe el buffer completo a pantalla
+
+La syscall write(10, buffer, COLS*ROWS*2) escribe directamente a memoria de
+video. El 10 es un file descriptor especial para pantalla VGA.
+
+
+5.2 Funciones de Dibujo Base
+-----------------------------
+draw_char(x, y, c, col):
+    - Dibuja un carácter en el buffer
+    - Verifica límites con x_OK() y y_OK()
+    
+draw_text(x, y, text, col):
+    - Dibuja una cadena carácter por carácter
+    
+draw_number(x, y, n, col):
+    - Convierte entero a string y dibuja
+    - Manejo especial para n <= 0
+
+5.3 Renderizado de Entidades
+-----------------------------
+
+draw_cannon():
+    - Dibuja base del cañón (3 caracteres): "#A#"
+    - Dibuja barril (*) según ángulo (3 caracteres)
+    - Dibuja trayectoria predicha (.) según potencia
+    - Usa cos_approx() y sin_approx() para cálculos trigonométricos
+
+draw_target():
+    - ASCII art de 3 líneas:
+        /====\
+       | BAKA |
+        \====/
+    - Solo se dibuja si target.active > 0
+
+draw_obstacles():
+    - Tipo 0 (normal): "[]"
+    - Tipo 1 (bonificador): "[$]"
+    
+draw_balls():
+    - Dibuja 'O' en la posición de cada bola activa
+
+draw_impacts():
+    - Dibuja 'X' roja en posición de impactos activos
+    - Se desvanecen gradualmente (timer decrece)
+
+draw_hud():
+    - Línea superior con información:
+      LVL: n  AMMO: n  PWR: n  SCORE: n  BAKA HP: n  FPS: n
+    - Colores dinámicos (ej: AMMO roja si < 3)
+
+================================================================================
+6. SISTEMA DE FÍSICA Y MOVIMIENTO
+================================================================================
+
+6.1 Física de Proyectiles
+--------------------------
+Las bolas siguen física newtoniana simplificada:
+
+    Inicialización (fire_ball):
+        float rad = radians(angle);
+        vel_x = (cos_approx(rad) * power) / 10;
+        vel_y = (-sin_approx(rad) * power) / 10;
+    
+    Actualización cada frame (move_ball):
+        x += vel_x
+        y += vel_y
+        vel_y += GRAVITY
+    
+La división por 10 escala la velocidad para que sea jugable.
+GRAVITY = 0.035f da una parábola realista.
+
+
+6.2 Detección de Colisiones por Pasos
+--------------------------------------
+Para evitar "tunneling" (atravesar objetos), move_ball usa substepping:
+
+    int steps = max(abs(vel_x), abs(vel_y)) + 1;
+    for (int s = 0; s < steps; s++) {
+        x += vel_x / steps;
+        y += vel_y / steps;
+        if (check_collisions(...)) {
+            ball->active = 0;
+            return;
+        }
+    }
+
+Esto garantiza que objetos rápidos no se salten hitboxes pequeños.
+
+
+6.3 Sistema de Colisiones
+--------------------------
+check_collisions() verifica dos tipos:
+
+1. COLISIÓN CON TARGET (BAKA):
+   - Si bola dentro del rectángulo [target.x, target.y] a 
+     [target.x + TARGET_X_HITBOX, target.y + TARGET_Y_HITBOX]
+   - Efectos:
+     * target.active--         (reduce HP)
+     * score += 50
+     * add_impact(x, y)        (efecto visual)
+     * Si target.active == 0:
+       - level++
+       - ammo += 5
+       - setup_entities()      (nuevo nivel)
+
+2. COLISIÓN CON OBSTÁCULOS:
+   - Si bola dentro del rectángulo del obstáculo
+   - Efectos:
+     * obstacles[j].active = 0  (destruye obstáculo)
+     * add_impact(x, y)
+     * Si type == 1 (bonificador):
+       - ammo += 5
+       - score += 120
+     * Si type == 0 (normal):
+       - score += 20
+
+
+6.4 Rebotes y Límites
+---------------------
+handle_boundaries():
+    - Si x < 0 o x >= COLS: rebote (vel_x *= -1)
+    - Si y < 0 o y > ROWS: bola desaparece (active = 0)
+
+Las bolas no rebotan en suelo/techo, solo en paredes laterales.
+
+
+6.5 Movimiento de Obstáculos y Target
+--------------------------------------
+Ambos usan la función genérica move():
+
+    move(obj, width):
+        x += vel_x
+        if (x < 0):
+            x = 0
+            vel_x = abs(vel_x)      // Rebota hacia derecha
+        if (x > COLS - width):
+            x = COLS - width
+            vel_x = -abs(vel_x)     // Rebota hacia izquierda
+
+Velocidad aumenta con nivel:
+    - Target: 0.15 + (level * 0.04)
+    - Obstáculos: 0.12 + (level * 0.02)
+    - Máximo target velocity: 0.5 (limitado)
+
+================================================================================
+7. LÓGICA DEL JUEGO
+================================================================================
+
+7.1 Inicialización
+------------------
+initialize_game():
+    1. level = 1, score = 0, ammo = 10
+    2. power = (MAX_POWER + MIN_POWER)/2 = 20
+    3. angle = 90°
+    4. cannon_x = 40 (centro de pantalla)
+    5. game_state = STATE_PLAYING
+    6. setup_entities()
+
+setup_entities():
+    setup_balls()      → Todas inactivas
+    setup_target()     → Posición aleatoria, velocidad según nivel
+    setup_obstacles()  → Grid de obstáculos, algunos activos
+    setup_impacts()    → Todos inactivos
+
+
+7.2 Loop Principal (game_thread)
+---------------------------------
+    while(1) {
+        if (game_state == STATE_PLAYING) game_play();
+        else if (game_state == STATE_READY) initialize_game();
+        WaitForTick();
+    }
+
+game_play():
+    1. move_target()           // Mueve el objetivo
+    2. move_obstacles()        // Mueve todos los obstáculos activos
+    3. move_balls()            // Actualiza física de todas las bolas
+    4. move_impact_timer()     // Decrementa timers de efectos
+    5. Verifica game over: if (ammo <= 0 && balls_in_air() <= 0)
+
+
+7.3 Sistema de Niveles
+-----------------------
+Cada nivel aumenta:
+    - Velocidad de target: +0.04 por nivel
+    - Velocidad de obstáculos: +0.02 por nivel
+    - HP del target: 2 + (level / 2)
+    - Número de obstáculos activos: 3 + level
+
+Al completar un nivel:
+    - level++
+    - ammo += 5
+    - Se reinician todas las entidades con setup_entities()
+
+
+7.4 Condiciones de Victoria y Derrota
+--------------------------------------
+VICTORIA (pasar nivel):
+    - target.active llega a 0 (todas las bolas han impactado)
+    - Se incrementa level y se resetea
+
+GAME OVER:
+    - ammo <= 0 Y balls_in_air() == 0
+    - game_state = STATE_GAMEOVER
+    - Se muestra pantalla con score final
+    - Presionar 'R' reinicia (game_state = STATE_READY)
+
+================================================================================
+8. SISTEMA DE ENTRADA (TECLADO)
+================================================================================
+
+8.1 Registro del Handler
+-------------------------
+KeyboardEvent(k_event) registra la función callback k_event que será llamada
+por el sistema cada vez que se presiona/suelta una tecla.
+
+
+8.2 Función k_event
+-------------------
+    void k_event(char key, int pressed) {
+        if (!pressed) return;               // Solo eventos de presionar
+        if (key >= 'A' && key <= 'Z') 
+            key += 'a' - 'A';               // Convertir a minúscula
+        
+        if (game_state == STATE_PLAYING) {
+            // Controles de ángulo
+            'a': angle += ANGLE_INC  (máximo MAX_ANGLE)
+            'd': angle -= ANGLE_INC  (mínimo MIN_ANGLE)
+            
+            // Controles de potencia
+            'w': power += POWER_INC  (máximo MAX_POWER)
+            's': power -= POWER_INC  (mínimo MIN_POWER)
+            
+            // Disparar
+            'x': fire_ball()         (si ammo > 0)
+        }
+        else if (game_state == STATE_GAMEOVER) {
+            'r': game_state = STATE_READY    // Reiniciar juego
+        }
+    }
+
+
+8.3 Función fire_ball
+---------------------
+    void fire_ball() {
+        // Buscar primera bola inactiva
+        for(int i=0; i<MAX_BALLS; i++) {
+            if(!balls[i].active) {
+                // Calcular velocidad inicial desde ángulo y potencia
+                float rad = radians(angle);
+                balls[i].vel_x = (cos_approx(rad) * power) / 10;
+                balls[i].vel_y = (-sin_approx(rad) * power) / 10;
+                
+                // Posición inicial (cañón)
+                balls[i].x = cannon_x;
+                balls[i].y = BALL_START_ROW;
+                
+                balls[i].active = 1;
+                ammo--;
+                break;  // Solo dispara una bola
+            }
+        }
+    }
+
+================================================================================
+9. FUNCIONES MATEMÁTICAS
+================================================================================
+
+9.1 Aproximaciones Trigonométricas
+-----------------------------------
+Dado que ZeOS no tiene librería matemática, se implementan aproximaciones
+usando series de Taylor:
+
+cos_approx(x):
+    Serie de Taylor: cos(x) ≈ 1 - x²/2! + x⁴/4! - x⁶/6!
+    Precisión: ~4 dígitos para x ∈ [0, 2π]
+    
+sin_approx(x):
+    Serie de Taylor: sin(x) ≈ x - x³/3! + x⁵/5! - x⁷/7!
+    Precisión: ~4 dígitos para x ∈ [0, 2π]
+
+Ambas normalizan x al rango [0, 2π] antes de calcular.
+
+radians(deg):
+    Conversión: rad = deg * π / 180
+    π ≈ 3.14159
+
+Estas aproximaciones son suficientes para la física del juego y evitan
+dependencias de libm.
+
+
+9.2 Utilidades Matemáticas
+---------------------------
+    max(a, b), min(a, b), abs(a), abs_f(a): Operaciones básicas
+    in_between(a, ini, fi): Verifica si a está en [ini, fi)
+    x_OK(x), y_OK(y): Verifica límites de pantalla
+
+================================================================================
+10. SISTEMA DE PUNTUACIÓN
+================================================================================
+
+10.1 Fuentes de Puntos
+-----------------------
+    Impacto en TARGET:           +50 puntos
+    Destrucción obstáculo normal: +20 puntos
+    Destrucción bonificador:     +120 puntos
+    
+10.2 Sistema de Munición
+------------------------
+    Inicial:                      10 balas
+    Por nivel completado:         +5 balas
+    Por bonificador destruido:    +5 balas
+
+La munición es el recurso limitante principal del juego. El jugador debe
+balancear entre disparar al objetivo y destruir bonificadores para mantener
+munición suficiente.
+
+================================================================================
+11. GENERACIÓN ALEATORIA
+================================================================================
+
+11.1 Setup del Target
+---------------------
+El juego usa una pseudo-aleatoriedad simple basada en gettime():
+
+    setup_target():
+        unsigned int random_val = (unsigned int)gettime();
+        
+        // Posición X aleatoria
+        target.x = (float)(random_val % (COLS - TARGET_X_HITBOX));
+        
+        // Dirección aleatoria
+        if (random_val % 2 == 0) target.vel_x *= -1;
+
+Este método no es criptográficamente seguro, pero es suficiente para
+variabilidad en un juego arcade. Como gettime() retorna ticks del sistema,
+cada ejecución tendrá diferentes posiciones iniciales.
+
+================================================================================
+12. OPTIMIZACIONES Y CONSIDERACIONES
+================================================================================
+
+12.1 Uso de Variables Volátiles
+--------------------------------
+Todas las variables compartidas entre threads son marcadas como volatile:
+    - screen_buffer: Compartido entre logic y graphics threads
+    - game_state, level, score, ammo, etc.: Leídos por ambos threads
+    - balls, obstacles, target: Actualizados por logic, leídos por graphics
+
+Esto garantiza que el compilador no optimice incorrectamente accesos a estas
+variables compartidas.
+
+
+12.2 Sincronización
+-------------------
+El juego usa sincronización implícita:
+    - Logic thread sincroniza con WaitForTick() (18 FPS)
+    - Graphics thread corre libremente (maximiza FPS)
+    - No hay mutex/locks porque:
+      * Logic thread solo escribe
+      * Graphics thread solo lee
+      * Las operaciones son atómicas en x86 (writes de int/float)
+
+Esta arquitectura lock-free es simple pero efectiva para este caso de uso.
+
+
+12.3 Medición de Rendimiento
+-----------------------------
+El sistema mide FPS dinámicamente:
+
+    update_fps():
+        frame_count++;
+        if (frame_count >= 100) {
+            int elapsed = gettime() - fps_start_time;
+            fps = (frame_count * TICKS_PER_SECOND) / elapsed;
+            frame_count = 0;
+            fps_start_time = gettime();
+        }
+
+Se recalcula cada 100 frames para suavizar variaciones.
+
+
+12.4 Eficiencia del Renderizado
+--------------------------------
+- Double buffer completo: Se escribe todo el buffer en una sola syscall
+  write(10, buffer, COLS*ROWS*2) en lugar de múltiples writes
+- Clear completo del buffer antes de dibujar garantiza consistencia
+- El buffer usa caracteres ASCII simples (no sprites complejos)
+
+================================================================================
+13. LIMITACIONES Y FUTURAS MEJORAS
+================================================================================
+
+13.1 Limitaciones Actuales
+---------------------------
+- Sin sonido (requeriría driver de audio)
+- Física simplificada (sin rotación, fricción, etc.)
+- Colisiones basadas en AABB (no círculos reales para bolas)
+- Pseudo-aleatoriedad débil (basada solo en tiempo)
+- Sin persistencia de high scores
+
+13.2 Posibles Mejoras
+---------------------
+- Añadir más tipos de obstáculos (móviles verticalmente, destructibles
+  solo por múltiples hits, etc.)
+- Power-ups adicionales (slow-motion, multi-shot, etc.)
+- Física más realista con rotación de bolas
+- Sistema de partículas para explosiones
+- Menú de inicio y configuración
+- Persistencia de scores en disco
+
+================================================================================
+14. INTEGRACIÓN CON ZeOS
+================================================================================
+
+14.1 Syscalls Utilizadas
+-------------------------
+    write(10, buffer, size):   Escritura a pantalla VGA
+    gettime():                 Obtener ticks del sistema
+    WaitForTick():             Sincronización temporal
+    KeyboardEvent(callback):   Registro de evento de teclado
+    ThreadCreate(fn, arg):     Creación del thread gráfico
+    ThreadExit():              (implícito al terminar thread)
+
+
+14.2 Compilación
+----------------
+El código del juego está en user.c con la función main especial:
+
+    int __attribute__ ((__section__(".text.main"))) main(void)
+
+Este atributo garantiza que main esté en la sección correcta del ejecutable
+de usuario. El sistema carga este ejecutable en espacio de usuario al iniciar.
+
+
+14.3 Ejecución
+--------------
+El juego se ejecuta como proceso de usuario estándar en ZeOS:
+    1. Bootloader carga kernel
+    2. Kernel inicializa sistema
+    3. Kernel crea proceso inicial ejecutando user.c:main()
+    4. main() registra handlers y crea threads
+    5. Threads ejecutan el game loop infinitamente
+
+================================================================================
+FIN DE LA DOCUMENTACIÓN
+================================================================================
