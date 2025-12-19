@@ -61,7 +61,7 @@ struct effect {
     int active;
 };
 
-struct effect impacts[MAX_IMPACTS];
+volatile struct effect impacts[MAX_IMPACTS];
 
 #define C_RED    0x0C
 #define C_GREEN  0x0A
