@@ -4,7 +4,6 @@
 #define ROWS 25
 #define MAX_BALLS 5
 #define MAX_OBSTACLES 30
-#define MAX_POWERUPS 3
 
 #define GRAVITY 0.035f
 
@@ -38,15 +37,15 @@ struct obj {
 #define MIN_ANGLE 30
 #define ANGLE_INC 5
 
-#define MAX_POWER 2.5f
-#define MIN_POWER 1.5f
-#define POWER_INC 0.1f
+#define MAX_POWER 25
+#define MIN_POWER 15
+#define POWER_INC 1
 
 volatile int level;
 volatile int score;
 volatile int ammo;
 volatile int angle; 
-float power; 
+volatile int power; 
 volatile int cannon_x;
 volatile int balls_in_air;
 
@@ -148,7 +147,7 @@ void update_fps() {
 void draw_hud() {
     draw_text(1, 0, "LVL:", C_WHITE);       draw_number(5, 0, level, C_YELLOW);
     draw_text(10, 0, "AMMO:", C_WHITE);     draw_number(15, 0, ammo, (ammo < 3) ? C_RED : C_GREEN);
-    draw_text(22, 0, "PWR:", C_CYAN);       draw_number(26, 0, (int)(power*10), C_WHITE);
+    draw_text(22, 0, "PWR:", C_CYAN);       draw_number(26, 0, (int)(power), C_WHITE);
     draw_text(35, 0, "SCORE:", C_YELLOW);   draw_number(42, 0, score, C_WHITE);
     draw_text(55, 0, "BAKA HP:", C_RED);    draw_number(64, 0, target.active, C_WHITE);
     draw_text(70, 0, "FPS:", C_CYAN);       draw_number(74, 0, fps, C_WHITE);
@@ -161,7 +160,7 @@ void draw_cannon_barrel(float vx, float vy) {
 }
 
 void draw_cannon_trajectory(float vx, float vy) {
-    for(int i = 4; i < (int)(5*power); i += 2) {
+    for(int i = 4; i < (int)(power/2); i += 2) {
         draw_char(cannon_x + (int)(vx * i), 24 + (int)(vy * i), '.', C_WHITE);
     }
 }
@@ -275,7 +274,7 @@ void setup_entities() {
 }
 
 void initialize_game() {
-    level = 1; score = 0; ammo = 10; power = 1.5f; angle = 90; cannon_x = 40; balls_in_air = 0;
+    level = 1; score = 0; ammo = 10; power = 15; angle = 90; cannon_x = 40; balls_in_air = 0;
     game_state = STATE_PLAYING;
     setup_entities();
 }
@@ -444,8 +443,8 @@ void fire_ball() {
         if(!balls[i].active) {
             float rad = radians(angle);
             balls[i].x = (float)cannon_x; balls[i].y = BALL_START_ROW;
-            balls[i].vel_x = cos_approx(rad) * power;
-            balls[i].vel_y = -sin_approx(rad) * power;
+            balls[i].vel_x = cos_approx(rad) * (power/10);
+            balls[i].vel_y = -sin_approx(rad) * (power/10);
             balls[i].active = 1; ammo--; balls_in_air++; break;
         }
     }
