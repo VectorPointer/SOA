@@ -273,7 +273,7 @@ void setup_entities() {
 }
 
 void initialize_game() {
-    level = 1; score = 0; ammo = 10; power = 15; angle = 90; cannon_x = 40;
+    level = 1; score = 0; ammo = 10; power = (MAX_POWER + MIN_POWER)/2; angle = 90; cannon_x = 40;
     game_state = STATE_PLAYING;
     setup_entities();
 }
@@ -307,7 +307,7 @@ void add_impact(int x, int y) {
     }
 }
 
-int check_collisions(struct obj* ball, int x, int y) {
+int check_collisions(volatile struct obj* ball, int x, int y) {
     // 1. Colisión con el Objetivo (BAKA)
     if (in_between(x, target.x, target.x + TARGET_X_HITBOX) && 
         in_between(y, target.y, target.y + TARGET_Y_HITBOX)) {
@@ -341,7 +341,7 @@ int check_collisions(struct obj* ball, int x, int y) {
     return 0;
 }
 
-void handle_boundaries(struct obj* ball) {
+void handle_boundaries(volatile struct obj* ball) {
     // Rebote lateral
     if (ball->x < 0) { ball->x = 0; ball->vel_x *= -1; }
     if (ball->x >= COLS) { ball->x = COLS - 1; ball->vel_x *= -1; }
@@ -351,7 +351,7 @@ void handle_boundaries(struct obj* ball) {
         ball->active = 0;
     }
 }
-void move_ball(struct obj* ball) {
+void move_ball(volatile struct obj* ball) {
     if (!ball->active) return;
 
     // Calcular cuántos pasos dar según la velocidad para no saltarse hitboxes
@@ -370,7 +370,7 @@ void move_ball(struct obj* ball) {
     handle_boundaries(ball);
 }
 
-void move(struct obj* o, int width) {
+void move(volatile struct obj* o, int width) {
     if (o->vel_x == 0) return;
 
     o->x += o->vel_x; // Movimiento fluido
@@ -385,7 +385,7 @@ void move(struct obj* o, int width) {
     }
 }
 
-void move_obstacle(struct obj* o) { 
+void move_obstacle(volatile struct obj* o) { 
     move(o, OBSTACLES_X_HITBOX); 
 }
 
