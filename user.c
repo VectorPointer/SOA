@@ -10,16 +10,16 @@
 
 #define STATE_PLAYING 0
 #define STATE_GAMEOVER 1
-int game_state;
+volatile int game_state;
 
 typedef struct { unsigned char color; char character; } ScreenCell;
-ScreenCell screen_buffer[COLS * ROWS];
+volatile ScreenCell screen_buffer[COLS * ROWS];
 
 #define TICKS_PER_SECOND 18
-int fps, frame_count, fps_start_time;
+volatile int fps, frame_count, fps_start_time;
 
 struct obj {
-    int x, y;
+    float x, y;
     float vel_x, vel_y;
     int active;
     int type;
@@ -29,8 +29,6 @@ struct obj {
 #define BALL_Y_HITBOX 1
 #define OBSTACLES_X_HITBOX 3
 #define OBSTACLES_Y_HITBOX 1
-#define POWERUP_X_HITBOX 1
-#define POWERUP_Y_HITBOX 1
 #define TARGET_X_HITBOX 8
 #define TARGET_Y_HITBOX 3
 
@@ -44,13 +42,13 @@ struct obj {
 #define MIN_POWER 1.5f
 #define POWER_INC 0.1f
 
-int level;
-int score;
-int ammo;
-int angle; 
+volatile int level;
+volatile int score;
+volatile int ammo;
+volatile int angle; 
 float power; 
-int cannon_x;
-int balls_in_air;
+volatile int cannon_x;
+volatile int balls_in_air;
 
 struct obj balls[MAX_BALLS];
 struct obj obstacles[MAX_OBSTACLES];
@@ -226,10 +224,22 @@ void setup_balls() {
 }
 
 void setup_target() {
-    target.x = 20.0f; target.y = 1.0f;
+    // Usamos el tiempo actual como "semilla" para la aleatoriedad
+    unsigned int random_val = (unsigned int)gettime();
+    
+    // El rango de X será entre 0 y (COLS - TARGET_X_HITBOX), es decir, 0 a 72
+    target.x = (float)(random_val % (COLS - TARGET_X_HITBOX));
+    
+    target.y = 1.0f;
     target.active = 2 + (level / 2); 
     target.vel_x = 0.15f + (level * 0.04f);
-    if (target.vel_x > 0.5f) target.vel_x = 0.5f;
+    
+    // Aleatorizar también la dirección inicial (izquierda o derecha)
+    if (random_val % 2 == 0) target.vel_x *= -1;
+
+    if (abs_f(target.vel_x) > 0.5f) {
+        target.vel_x = (target.vel_x > 0) ? 0.5f : -0.5f;
+    }
 }
 
 void setup_obstacles() {
@@ -252,7 +262,6 @@ void setup_entities() {
 void initialize_game() {
     level = 1; score = 0; ammo = 10; power = 1.5f; angle = 90; cannon_x = 40; balls_in_air = 0;
     game_state = STATE_PLAYING;
-    fps = frame_count = fps_start_time = 0;
     setup_entities();
 }
 
@@ -300,56 +309,38 @@ void handle_boundaries(struct obj* ball) {
         balls_in_air--;
     }
 }
-
 void move_ball(struct obj* ball) {
     if (!ball->active) return;
 
-    float next_x = ball->x + ball->vel_x;
-    float next_y = ball->y + ball->vel_y;
-
-    // Sub-pasos para colisiones precisas (Bullet physics básica)
-    int steps = max(((int)abs_f(ball->vel_x))/BALL_X_HITBOX, ((int)abs_f(ball->vel_y))/BALL_Y_HITBOX) + 1;
+    // Calcular cuántos pasos dar según la velocidad para no saltarse hitboxes
+    int steps = (int)(max(abs_f(ball->vel_x), abs_f(ball->vel_y))) + 1;
     
-    for (int s = 0; s <= steps; s++) {
-        float t = (float)s / (float)steps;
-        int cx = (int)(ball->x + (next_x - ball->x) * t);
-        int cy = (int)(ball->y + (next_y - ball->y) * t);
+    for (int s = 0; s < steps; s++) {
+        ball->x += ball->vel_x / steps;
+        ball->y += ball->vel_y / steps;
 
-        if (check_collisions(ball, cx, cy)) {
+        if (check_collisions(ball, (int)ball->x, (int)ball->y)) {
             ball->active = 0;
             balls_in_air--;
             return;
         }
     }
-
-    // Actualizar posición y física
-    ball->x = next_x;
-    ball->y = next_y;
     ball->vel_y += GRAVITY;
-
     handle_boundaries(ball);
 }
 
 void move(struct obj* o, int width) {
     if (o->vel_x == 0) return;
 
-    int dx = (int)o->vel_x;
+    o->x += o->vel_x; // Movimiento fluido
     
-    // Si la velocidad es pequeña (entre -1 y 1), forzamos el paso a 1 o -1
-    if (dx == 0 && o->vel_x != 0) {
-        dx = (o->vel_x > 0) ? 1 : -1;
-    }
-
-    int next_x = o->x + dx;
-    
-    if (next_x < 0) {
+    // Rebotar en bordes
+    if (o->x < 0) {
         o->x = 0;
         o->vel_x = abs_f(o->vel_x);
-    } else if (next_x > COLS - width) {
-        o->x = COLS - width;
+    } else if (o->x > COLS - width) {
+        o->x = (float)(COLS - width);
         o->vel_x = -abs_f(o->vel_x);
-    } else {
-        o->x = next_x;
     }
 }
 
@@ -376,15 +367,15 @@ void game_play() {
     move_obstacles();
     move_balls();
     
-    if (ammo <= 0 && balls_in_air == 0) game_state = STATE_GAMEOVER;
+    if (ammo <= 0 && balls_in_air <= 0) game_state = STATE_GAMEOVER;
 }
 
 void game_thread() {
     while(1) {
         if (game_state == STATE_PLAYING) {
             game_play();
-            WaitForTick();
         }
+        WaitForTick();
     }
 }
 
