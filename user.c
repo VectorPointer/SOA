@@ -48,8 +48,6 @@ volatile int angle;
 volatile int power; 
 volatile int cannon_x;
 
-volatile int updating = 0;
-
 volatile struct obj balls[MAX_BALLS];
 volatile struct obj obstacles[MAX_OBSTACLES];
 volatile struct obj target;
@@ -113,8 +111,9 @@ void clear_buffer() {
 void flush_buffer() { write(10, (char *)screen_buffer, COLS * ROWS * 2); }
 
 void draw_char(int x, int y, char c, unsigned char col) {
-    if (x >= 0 && x < COLS && y >= 0 && y < ROWS) {
+    if (x_OK(x) && y_OK(y)) {
         int pos = y * COLS + x;
+        if (pos > COLS*ROWS) write(1, "ERROR", 5);
         screen_buffer[pos].character = c;
         screen_buffer[pos].color = col;
     }
@@ -424,9 +423,7 @@ void game_play() {
 void game_thread() {
     while(1) {
         if (game_state == STATE_PLAYING) {
-            updating = 1;
             game_play();
-            updating = 0;
         }
         WaitForTick();
     }
@@ -435,16 +432,14 @@ void game_thread() {
 void graphics_thread(void* arg) {
     fps_start_time = gettime();
     while(1) {
-        if (!updating) {
-            clear_buffer();
-            if (game_state == STATE_PLAYING) {
-                draw_hud();
-                draw_entities();
-                draw_impacts();
-            } else draw_game_over();
-            flush_buffer();
-            update_fps();
-        }
+        clear_buffer();
+        if (game_state == STATE_PLAYING) {
+            draw_hud();
+            draw_entities();
+            draw_impacts();
+        } else draw_game_over();
+        flush_buffer();
+        update_fps();
     }
 }
 
@@ -453,8 +448,8 @@ void fire_ball() {
         if(!balls[i].active) {
             float rad = radians(angle);
             balls[i].x = (float)cannon_x; balls[i].y = BALL_START_ROW;
-            balls[i].vel_x = cos_approx(rad) * (power/10);
-            balls[i].vel_y = -sin_approx(rad) * (power/10);
+            balls[i].vel_x = (cos_approx(rad) * power) /10;
+            balls[i].vel_y = (-sin_approx(rad) * power) /10;
             balls[i].active = 1; ammo--; break;
         }
     }
