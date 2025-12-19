@@ -54,6 +54,17 @@ struct obj balls[MAX_BALLS];
 struct obj obstacles[MAX_OBSTACLES];
 struct obj target;
 
+#define MAX_IMPACTS MAX_BALLS
+#define IMPACT_LIFETIME 10 // Cuántos frames dura la X visible
+
+struct effect {
+    int x, y;
+    int timer;
+    int active;
+};
+
+struct effect impacts[MAX_IMPACTS];
+
 #define C_RED    0x0C
 #define C_GREEN  0x0A
 #define C_YELLOW 0x0E
@@ -253,6 +264,10 @@ void setup_obstacles() {
     }
 }
 
+void setup_impacts() {
+    for(int i=0; i<MAX_IMPACTS; i++) impacts[i].active = 0;
+}
+
 void setup_entities() {
     setup_balls();
     setup_target();
@@ -265,10 +280,40 @@ void initialize_game() {
     setup_entities();
 }
 
+void move_impact_timer() {
+    for (int i = 0; i < MAX_IMPACTS; i++) {
+        if (impacts[i].active) {
+            impacts[i].timer--;
+            if (impacts[i].timer <= 0) impacts[i].active = 0;
+        }
+    }
+}
+
+void draw_impacts() {
+    for (int i = 0; i < MAX_IMPACTS; i++) {
+        if (impacts[i].active) {
+            draw_char(impacts[i].x, impacts[i].y, 'X', C_RED);
+        }
+    }
+}
+
+void add_impact(int x, int y) {
+    for (int i = 0; i < MAX_IMPACTS; i++) {
+        if (!impacts[i].active) {
+            impacts[i].x = x;
+            impacts[i].y = y;
+            impacts[i].timer = IMPACT_LIFETIME;
+            impacts[i].active = 1;
+            break;
+        }
+    }
+}
+
 int check_collisions(struct obj* ball, int x, int y) {
     // 1. Colisión con el Objetivo (BAKA)
     if (in_between(x, target.x, target.x + TARGET_X_HITBOX) && 
         in_between(y, target.y, target.y + TARGET_Y_HITBOX)) {
+        add_impact(x, y);
         target.active--;
         score += 50;
         if (target.active <= 0) {
@@ -287,7 +332,7 @@ int check_collisions(struct obj* ball, int x, int y) {
         int oy = obstacles[j].y;
         if (in_between(x, ox, ox + OBSTACLES_X_HITBOX) && 
             in_between(y, oy, oy + OBSTACLES_Y_HITBOX)) {
-            
+            add_impact(x, y);
             if (obstacles[j].type == 1) { ammo += 5; score += 120; }
             else { score += 20; }
             
@@ -366,6 +411,7 @@ void game_play() {
     move_target();
     move_obstacles();
     move_balls();
+    move_impact_timer();
     
     if (ammo <= 0 && balls_in_air <= 0) game_state = STATE_GAMEOVER;
 }
@@ -386,6 +432,7 @@ void graphics_thread(void* arg) {
         if (game_state == STATE_PLAYING) {
             draw_hud();
             draw_entities();
+            draw_impacts();
         } else draw_game_over();
         flush_buffer();
         update_fps();
