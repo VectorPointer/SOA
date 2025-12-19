@@ -460,7 +460,7 @@ void k_event(char key, int pressed) {
 
     if (game_state == STATE_PLAYING) {
         if (key == 'a' && angle <= MAX_ANGLE + ANGLE_INC) angle += ANGLE_INC;
-        if (key == 'd' && angle >= MIN_ANGLE + ANGLE_INC)  angle -= ANGLE_INC;
+        if (key == 'd' && angle >= MIN_ANGLE + ANGLE_INC) angle -= ANGLE_INC;
         
         if (key == 'w' && power <= MAX_POWER + POWER_INC) power += POWER_INC;
         if (key == 's' && power >= MIN_POWER + POWER_INC) power -= POWER_INC;
