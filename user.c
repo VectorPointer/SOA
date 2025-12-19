@@ -47,11 +47,10 @@ volatile int ammo;
 volatile int angle; 
 volatile int power; 
 volatile int cannon_x;
-volatile int balls_in_air;
 
-struct obj balls[MAX_BALLS];
-struct obj obstacles[MAX_OBSTACLES];
-struct obj target;
+volatile struct obj balls[MAX_BALLS];
+volatile struct obj obstacles[MAX_OBSTACLES];
+volatile struct obj target;
 
 #define MAX_IMPACTS MAX_BALLS
 #define IMPACT_LIFETIME 10 // Cuántos frames dura la X visible
@@ -274,7 +273,7 @@ void setup_entities() {
 }
 
 void initialize_game() {
-    level = 1; score = 0; ammo = 10; power = 15; angle = 90; cannon_x = 40; balls_in_air = 0;
+    level = 1; score = 0; ammo = 10; power = 15; angle = 90; cannon_x = 40;
     game_state = STATE_PLAYING;
     setup_entities();
 }
@@ -350,7 +349,6 @@ void handle_boundaries(struct obj* ball) {
     // Salida por arriba o abajo
     if (ball->y > ROWS || ball->y < 0) {
         ball->active = 0;
-        balls_in_air--;
     }
 }
 void move_ball(struct obj* ball) {
@@ -365,7 +363,6 @@ void move_ball(struct obj* ball) {
 
         if (check_collisions(ball, (int)ball->x, (int)ball->y)) {
             ball->active = 0;
-            balls_in_air--;
             return;
         }
     }
@@ -406,13 +403,20 @@ void move_balls() {
         if (balls[i].active) move_ball(&balls[i]);
 }
 
+int balls_in_air() {
+    int count = 0;
+    for (int i = 0; i < MAX_BALLS; ++i) 
+        if (balls[i].active) count++;
+    return count;
+}
+
 void game_play() {
     move_target();
     move_obstacles();
     move_balls();
     move_impact_timer();
     
-    if (ammo <= 0 && balls_in_air <= 0) game_state = STATE_GAMEOVER;
+    if (ammo <= 0 && balls_in_air() <= 0) game_state = STATE_GAMEOVER;
 }
 
 void game_thread() {
@@ -445,7 +449,7 @@ void fire_ball() {
             balls[i].x = (float)cannon_x; balls[i].y = BALL_START_ROW;
             balls[i].vel_x = cos_approx(rad) * (power/10);
             balls[i].vel_y = -sin_approx(rad) * (power/10);
-            balls[i].active = 1; ammo--; balls_in_air++; break;
+            balls[i].active = 1; ammo--; break;
         }
     }
 }
