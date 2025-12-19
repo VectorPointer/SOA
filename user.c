@@ -114,7 +114,6 @@ void flush_buffer() { write(10, (char *)screen_buffer, COLS * ROWS * 2); }
 void draw_char(int x, int y, char c, unsigned char col) {
     if (x_OK(x) && y_OK(y)) {
         int pos = y * COLS + x;
-        if (pos > COLS*ROWS) write(1, "ERROR", 5);
         screen_buffer[pos].character = c;
         screen_buffer[pos].color = col;
     }
