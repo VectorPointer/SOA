@@ -55,7 +55,6 @@ volatile struct obj balls[MAX_BALLS];
 volatile struct obj obstacles[MAX_OBSTACLES];
 volatile struct obj target;
 
-#define MAX_IMPACTS MAX_BALLS
 #define IMPACT_LIFETIME 10 // Cuántos frames dura la X visible
 
 struct effect {
@@ -64,7 +63,7 @@ struct effect {
     int active;
 };
 
-volatile struct effect impacts[MAX_IMPACTS];
+volatile struct effect impacts[MAX_BALLS];
 
 #define C_RED    0x0C
 #define C_GREEN  0x0A
@@ -264,7 +263,7 @@ void setup_obstacles() {
 }
 
 void setup_impacts() {
-    for(int i=0; i<MAX_IMPACTS; i++) impacts[i].active = 0;
+    for(int i=0; i<MAX_BALLS; i++) impacts[i].active = 0;
 }
 
 void setup_entities() {
@@ -281,7 +280,7 @@ void initialize_game() {
 }
 
 void move_impact_timer() {
-    for (int i = 0; i < MAX_IMPACTS; i++) {
+    for (int i = 0; i < MAX_BALLS; i++) {
         if (impacts[i].active) {
             impacts[i].timer--;
             if (impacts[i].timer <= 0) impacts[i].active = 0;
@@ -290,7 +289,7 @@ void move_impact_timer() {
 }
 
 void draw_impacts() {
-    for (int i = 0; i < MAX_IMPACTS; i++) {
+    for (int i = 0; i < MAX_BALLS; i++) {
         if (impacts[i].active) {
             draw_char(impacts[i].x, impacts[i].y, 'X', C_RED);
         }
@@ -298,7 +297,7 @@ void draw_impacts() {
 }
 
 void add_impact(int x, int y) {
-    for (int i = 0; i < MAX_IMPACTS; i++) {
+    for (int i = 0; i < MAX_BALLS; i++) {
         if (!impacts[i].active) {
             impacts[i].x = x;
             impacts[i].y = y;
