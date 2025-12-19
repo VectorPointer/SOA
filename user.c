@@ -5,7 +5,7 @@
 #define MAX_BALLS 5
 #define MAX_OBSTACLES 30
 
-#define GRAVITY 0.035f
+#define GRAVITY 0.035
 
 #define STATE_PLAYING 0
 #define STATE_GAMEOVER 1
@@ -20,8 +20,8 @@ volatile int frame_count;
 volatile int fps_start_time;
 
 struct obj {
-    float x, y;
-    float vel_x, vel_y;
+    double x, y;
+    double vel_x, vel_y;
     int active;
     int type;
 };
@@ -33,7 +33,7 @@ struct obj {
 #define TARGET_X_HITBOX 8
 #define TARGET_Y_HITBOX 3
 
-#define BALL_START_ROW 23.0f
+#define BALL_START_ROW 23.0
 
 #define MAX_ANGLE 150
 #define MIN_ANGLE 30
@@ -72,31 +72,31 @@ volatile struct effect impacts[MAX_BALLS];
 #define C_CYAN   0x0B
 #define C_MAGENT 0x0D
 
-float cos_approx(float x) {
-    while (x < 0) x += 6.2832f;
-    while (x > 6.2832f) x -= 6.2832f;
-    float x2 = x * x;
-    float x4 = x2 * x2;
-    float x6 = x4 * x2;
-    return 1.0f - (x2 / 2.0f) + (x4 / 24.0f) - (x6 / 720.0f);
+double cos_approx(double x) {
+    while (x < 0) x += 6.2832;
+    while (x > 6.2832) x -= 6.2832;
+    double x2 = x * x;
+    double x4 = x2 * x2;
+    double x6 = x4 * x2;
+    return 1.0 - (x2 / 2.0) + (x4 / 24.0) - (x6 / 720.0);
 }
 
-float sin_approx(float x) {
-    while (x < 0) x += 6.2832f;
-    while (x > 6.2832f) x -= 6.2832f;
-    float x2 = x * x;
-    float x3 = x2 * x;
-    float x5 = x3 * x2;
-    float x7 = x5 * x2;
-    return x - (x3 / 6.0f) + (x5 / 120.0f) - (x7 / 5040.0f);
+double sin_approx(double x) {
+    while (x < 0) x += 6.2832;
+    while (x > 6.2832) x -= 6.2832;
+    double x2 = x * x;
+    double x3 = x2 * x;
+    double x5 = x3 * x2;
+    double x7 = x5 * x2;
+    return x - (x3 / 6.0) + (x5 / 120.0) - (x7 / 5040.0);
 }
 
-float radians(float x) { return x * 3.14159f / 180.0f; }
+double radians(double x) { return x * 3.14159 / 180.0; }
 
 int max(int a, int b) { return (a > b)? a : b; }
 int min(int a, int b) { return (a < b)? a : b; }
 int abs(int a) { return (a > 0)? a : -a; }
-float abs_f(float a) { return (a > 0)? a : -a; }
+double abs_f(double a) { return (a > 0)? a : -a; }
 int in_between(int a, int ini, int fi) { return (ini <= a && a < fi); }
 int x_OK(int x) { return in_between(x, 0, COLS); }
 int y_OK(int y) { return in_between(y, 0, ROWS); }
@@ -152,13 +152,13 @@ void draw_hud() {
     draw_text(70, 0, "FPS:", C_CYAN);       draw_number(74, 0, fps, C_WHITE);
 }
 
-void draw_cannon_barrel(float vx, float vy) {
+void draw_cannon_barrel(double vx, double vy) {
     for(int i = 1; i <= 3; i++) {
         draw_char(cannon_x + (int)(vx * i), 24 + (int)(vy * i), '*', C_CYAN);
     }
 }
 
-void draw_cannon_trajectory(float vx, float vy) {
+void draw_cannon_trajectory(double vx, double vy) {
     for(int i = 4; i < (int)(power/2); i += 2) {
         draw_char(cannon_x + (int)(vx * i), 24 + (int)(vy * i), '.', C_WHITE);
     }
@@ -171,9 +171,9 @@ void draw_cannon_base() {
 }
 
 void draw_cannon() {
-    float rad = radians(angle);
-    float vx = cos_approx(rad);
-    float vy = -sin_approx(rad);
+    double rad = radians(angle);
+    double vx = cos_approx(rad);
+    double vy = -sin_approx(rad);
     draw_cannon_trajectory(vx, vy);
     draw_cannon_barrel(vx, vy);
     draw_cannon_base();
@@ -237,7 +237,7 @@ void setup_target() {
     unsigned int random_val = (unsigned int)gettime();
     
     // El rango de X será entre 0 y (COLS - TARGET_X_HITBOX), es decir, 0 a 72
-    target.x = (float)(random_val % (COLS - TARGET_X_HITBOX));
+    target.x = (double)(random_val % (COLS - TARGET_X_HITBOX));
     
     target.y = 1.0f;
     target.active = 2 + (level / 2); 
@@ -253,11 +253,11 @@ void setup_target() {
 
 void setup_obstacles() {
     for (int i = 0; i < MAX_OBSTACLES; i++) {
-        obstacles[i].x = (float)(5 + (i % 8) * 9);
-        obstacles[i].y = (float)(6 + (i / 8) * 3);
+        obstacles[i].x = (double)(5 + (i % 8) * 9);
+        obstacles[i].y = (double)(6 + (i / 8) * 3);
         obstacles[i].active = (i < 3 + level);
         obstacles[i].type = (i % 3 == 0) ? 1 : 0;
-        float speed = 0.12f + (level * 0.02f);
+        double speed = 0.12 + (level * 0.02);
         obstacles[i].vel_x = ((i/8)%2 == 0) ? speed : -speed;
     }
 }
@@ -381,7 +381,7 @@ void move(volatile struct obj* o, int width) {
         o->x = 0;
         o->vel_x = abs_f(o->vel_x);
     } else if (o->x > COLS - width) {
-        o->x = (float)(COLS - width);
+        o->x = (double)(COLS - width);
         o->vel_x = -abs_f(o->vel_x);
     }
 }
@@ -445,8 +445,8 @@ void graphics_thread(void* arg) {
 void fire_ball() {
     for(int i=0; i<MAX_BALLS; i++) {
         if(!balls[i].active) {
-            float rad = radians(angle);
-            balls[i].x = (float)cannon_x; balls[i].y = BALL_START_ROW;
+            double rad = radians(angle);
+            balls[i].x = (double)cannon_x; balls[i].y = BALL_START_ROW;
             balls[i].vel_x = (cos_approx(rad) * power) /10;
             balls[i].vel_y = (-sin_approx(rad) * power) /10;
             balls[i].active = 1; ammo--; break;
